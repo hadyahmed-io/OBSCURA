@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Local embedded database, backups & uploaded evidence storage
+infrastructure/storage/pgdata/
+infrastructure/storage/uploads/
+infrastructure/storage/tmp/
+*.pgdata/
+*.sqlite
+*.db
+*.log
+
+# Test artifacts & coverage
+coverage/
+playwright-report/
+test-results/
+.playwright/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json

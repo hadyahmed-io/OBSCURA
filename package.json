@@ -1,0 +1,30 @@
+{
+  "name": "obscura",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OBSCURA — Digital Investigation & Intelligence Platform",
+  "packageManager": "pnpm@10.27.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @obscura/api --filter @obscura/web dev",
+    "dev:api": "pnpm --filter @obscura/api dev",
+    "dev:web": "pnpm --filter @obscura/web dev",
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:unit": "pnpm --filter @obscura/shared --filter @obscura/core --filter @obscura/database test",
+    "test:api": "pnpm --filter @obscura/api test",
+    "test:web": "pnpm --filter @obscura/web test",
+    "test:e2e": "playwright test",
+    "bench": "pnpm --filter @obscura/core build && pnpm --filter @obscura/core bench",
+    "db:migrate": "pnpm --filter @obscura/database migrate"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1"
+  }
+}
