@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { FolderKanban, ShieldPlus } from 'lucide-react';
 import {
   createInvestigationSchema,
   formatCategoryLabel,
   INVESTIGATION_CATEGORIES,
+  INVESTIGATION_STATUSES,
   updateInvestigationSchema,
   type InvestigationCategory,
   type InvestigationPriority,
@@ -31,6 +31,7 @@ import {
   extractZodFieldErrors,
   type FieldErrorMap,
 } from '../lib/validation.js';
+import { STATUS_LABELS } from '../lib/presenters.js';
 import { useToastStore } from '../stores/ui-store.js';
 
 interface InvestigationFormModalProps {
@@ -41,10 +42,10 @@ interface InvestigationFormModalProps {
 }
 
 const PRIORITY_SEGMENTS: readonly SegmentedOption<InvestigationPriority>[] = [
-  { value: 'low', label: 'Low', dotColor: '#8B94A6' },
-  { value: 'medium', label: 'Medium', dotColor: '#658DDB' },
-  { value: 'high', label: 'High', dotColor: '#D9A34B' },
-  { value: 'critical', label: 'Critical', dotColor: '#C6283D' },
+  { value: 'low', label: 'Low', dotColor: 'var(--c-faint)' },
+  { value: 'medium', label: 'Normal', dotColor: 'var(--c-accent)' },
+  { value: 'high', label: 'High', dotColor: 'var(--c-warn)' },
+  { value: 'critical', label: 'Urgent', dotColor: 'var(--c-bad)' },
 ];
 
 export function InvestigationFormModal({
@@ -76,16 +77,9 @@ export function InvestigationFormModal({
   );
 
   const statusOptions = useMemo<SelectOption[]>(() => {
-    const base: SelectOption[] = [
-      { value: 'draft', label: 'Draft' },
-      { value: 'active', label: 'Active' },
-      { value: 'on_hold', label: 'On Hold' },
-      { value: 'completed', label: 'Completed' },
-    ];
-    if (existing) {
-      base.push({ value: 'archived', label: 'Archived' });
-    }
-    return base;
+    return INVESTIGATION_STATUSES.filter((value) => existing || value !== 'archived').map(
+      (value) => ({ value, label: STATUS_LABELS[value] }),
+    );
   }, [existing]);
 
   useEffect(() => {
@@ -175,8 +169,8 @@ export function InvestigationFormModal({
         });
         pushToast({
           tone: 'success',
-          title: 'Investigation updated',
-          description: `"${updated.title}" metadata saved and logged.`,
+          title: 'Case details saved',
+          description: updated.title,
         });
         onSaved(updated.id);
         onClose();
@@ -193,8 +187,8 @@ export function InvestigationFormModal({
         });
         pushToast({
           tone: 'success',
-          title: 'Investigation created',
-          description: `"${created.title}" initialized in persistent storage.`,
+          title: 'Case created',
+          description: created.title,
         });
         onSaved(created.id);
         onClose();
@@ -208,7 +202,7 @@ export function InvestigationFormModal({
           setFormError(err.message);
         }
       } else {
-        setFormError('Unable to save investigation record.');
+        setFormError('The case was not saved. Try again in a moment.');
       }
     } finally {
       setSubmitting(false);
@@ -219,23 +213,8 @@ export function InvestigationFormModal({
     <Modal
       open={open}
       onClose={onClose}
-      eyebrow={existing ? 'CASE DOSSIER METADATA' : 'CASE INITIALIZATION'}
-      icon={existing ? <FolderKanban className="h-4.5 w-4.5" /> : <ShieldPlus className="h-4.5 w-4.5" />}
-      accent="crimson"
-      title={existing ? 'Edit Investigation Metadata' : 'Create New Investigation'}
-      subtitle={
-        existing
-          ? 'Updates are persisted in PostgreSQL and recorded in the immutable audit trail.'
-          : 'Initializes an isolated case dossier with dedicated evidence storage, entity graph, timeline, and audit log.'
-      }
+      title={existing ? 'Edit case details' : 'New case'}
       maxWidthClass="max-w-2xl"
-      footerHint={
-        <span>
-          {existing
-            ? `Case #${existing.id.slice(0, 8).toUpperCase()} · Audit logged`
-            : 'Isolated workspace · Full audit logging'}
-        </span>
-      }
       footer={
         <>
           <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>
@@ -248,7 +227,7 @@ export function InvestigationFormModal({
             form="investigation-form"
             loading={submitting}
           >
-            {existing ? 'Save Changes' : 'Create Investigation'}
+            {existing ? 'Save changes' : 'Create case'}
           </Button>
         </>
       }
@@ -259,20 +238,16 @@ export function InvestigationFormModal({
             {formError}
           </NoticeBanner>
         )}
-
-        {/* Section 01: Investigation Identity */}
         <FormSection
-          index="01"
-          title="Investigation Identity"
-          description="Establish the dossier designation, domain classification, workflow state, and triage priority."
+          title="The case"
         >
           <Field
-            label="Investigation Title"
+            label="Name"
             htmlFor="inv-title"
             required
             error={fieldErrors.title}
             trailing={
-              <span className="font-mono text-[10px] text-[#6B7487] tabular-nums">
+              <span className="tabular-nums text-2xs text-faint">
                 {title.length}/160
               </span>
             }
@@ -286,17 +261,17 @@ export function InvestigationFormModal({
                 setTitle(e.target.value);
                 clearFieldError('title');
               }}
-              placeholder="e.g., Meridian Port Telemetry & Manifest Review"
+              placeholder="Missing shipment at berth 7"
               maxLength={160}
               autoFocus
             />
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Category" htmlFor="inv-category" error={fieldErrors.category}>
+            <Field label="Kind" htmlFor="inv-category" error={fieldErrors.category}>
               <Select
                 id="inv-category"
-                aria-label="Category"
+                aria-label="Kind"
                 value={category}
                 options={categoryOptions}
                 invalid={Boolean(fieldErrors.category)}
@@ -322,7 +297,7 @@ export function InvestigationFormModal({
             </Field>
           </div>
 
-          <Field label="Priority Level" error={fieldErrors.priority}>
+          <Field label="Priority" error={fieldErrors.priority}>
             <SegmentedControl
               ariaLabel="Priority"
               value={priority}
@@ -334,15 +309,11 @@ export function InvestigationFormModal({
             />
           </Field>
         </FormSection>
-
-        {/* Section 02: Investigation Brief */}
         <FormSection
-          index="02"
-          title="Investigation Brief"
-          description="Define background context and specific questions or hypotheses this inquiry must answer."
+          title="What it is about"
         >
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Field label="Description" htmlFor="inv-desc" error={fieldErrors.description}>
+            <Field label="What happened" htmlFor="inv-desc" error={fieldErrors.description}>
               <Textarea
                 id="inv-desc"
                 value={description}
@@ -351,12 +322,11 @@ export function InvestigationFormModal({
                   setDescription(e.target.value);
                   clearFieldError('description');
                 }}
-                placeholder="Context, incident background, and initial scope…"
                 rows={3}
               />
             </Field>
 
-            <Field label="Investigative Objectives" htmlFor="inv-obj" error={fieldErrors.objectives}>
+            <Field label="What we want to find out" htmlFor="inv-obj" error={fieldErrors.objectives}>
               <Textarea
                 id="inv-obj"
                 value={objectives}
@@ -365,24 +335,19 @@ export function InvestigationFormModal({
                   setObjectives(e.target.value);
                   clearFieldError('objectives');
                 }}
-                placeholder="Key questions to answer, records to verify, or hypotheses to test…"
                 rows={3}
               />
             </Field>
           </div>
         </FormSection>
-
-        {/* Section 03: Organization & Tracking */}
         <FormSection
-          index="03"
-          title="Organization & Progress"
-          description="Attach searchable index tags and record estimated dossier completion."
+          title="Keeping track"
         >
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
             <Field
               label="Tags"
               htmlFor="inv-tags"
-              hint="Press Enter or comma to add chips; duplicates are merged automatically."
+              hint="Press Enter or a comma after each tag."
               error={fieldErrors.tags}
             >
               <TagInput
@@ -393,18 +358,17 @@ export function InvestigationFormModal({
                   setTagsRaw(val);
                   clearFieldError('tags');
                 }}
-                placeholder="osint, maritime, financial"
               />
             </Field>
 
-            <Field label={`Completion Progress (${progress}%)`} htmlFor="inv-progress">
+            <Field label={`How far along (${progress}%)`} htmlFor="inv-progress">
               <RangeSlider
                 id="inv-progress"
                 value={progress}
                 min={0}
                 max={100}
                 step={5}
-                ariaLabel="Completion Progress"
+                ariaLabel="How far along"
                 onChange={setProgress}
               />
             </Field>

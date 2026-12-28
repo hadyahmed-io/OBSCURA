@@ -49,6 +49,7 @@ import {
   type UpdateRelationshipInput,
 } from '@obscura/shared';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../errors/http-errors.js';
+import { containsPattern, dropEntityReferences } from '../utils/sql.js';
 import type { AuditService } from './audit-service.js';
 
 type TransactionClient = Parameters<Parameters<ObscuraDatabase['db']['transaction']>[0]>[0];
@@ -66,10 +67,10 @@ export class GraphService {
       .where(eq(investigations.id, investigationId))
       .limit(1);
     if (!inv) {
-      throw new NotFoundError('Investigation not found.');
+      throw new NotFoundError('This case does not exist, or was deleted.');
     }
     if (inv.ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
     return inv;
   }
@@ -257,7 +258,7 @@ export class GraphService {
     return relRows.map((r) => {
       const src = entMap.get(r.sourceEntityId);
       const tgt = entMap.get(r.targetEntityId);
-      const supIds = r.supportingEvidenceIds ?? [];
+      const supIds = (r.supportingEvidenceIds ?? []).filter((id) => evMap.has(id));
       return {
         id: r.id,
         investigationId: r.investigationId,
@@ -326,7 +327,7 @@ export class GraphService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const pattern = `%${query.search.trim()}%`;
+      const pattern = containsPattern(query.search);
       conditions.push(
         or(
           ilike(entities.name, pattern),
@@ -470,7 +471,7 @@ export class GraphService {
       .limit(1);
 
     if (!row) {
-      throw new NotFoundError('Entity not found.');
+      throw new NotFoundError('This person or thing no longer exists.');
     }
 
     const [summary] = await this.hydrateEntities([row]);
@@ -617,6 +618,7 @@ export class GraphService {
     const current = await this.getEntityById(userId, investigationId, entityId);
 
     await this.database.db.transaction(async (tx) => {
+      await dropEntityReferences(tx, investigationId, entityId);
       await tx
         .delete(entities)
         .where(and(eq(entities.id, entityId), eq(entities.investigationId, investigationId)));
@@ -712,7 +714,7 @@ export class GraphService {
         ),
       );
     if (endpointRows.length < 2) {
-      throw new BadRequestError('Both source and target entities must belong to this investigation.');
+      throw new BadRequestError('Both ends of a connection must be in this case.');
     }
 
     if (input.supportingEvidenceIds.length > 0) {
@@ -726,7 +728,7 @@ export class GraphService {
           ),
         );
       if (validEv.length !== new Set(input.supportingEvidenceIds).size) {
-        throw new BadRequestError('All supporting evidence IDs must belong to this investigation.');
+        throw new BadRequestError('Some of this evidence is not in this case.');
       }
     }
 
@@ -803,7 +805,7 @@ export class GraphService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundError('Relationship not found.');
+      throw new NotFoundError('This connection no longer exists.');
     }
 
     if (input.supportingEvidenceIds && input.supportingEvidenceIds.length > 0) {
@@ -817,7 +819,7 @@ export class GraphService {
           ),
         );
       if (validEv.length !== new Set(input.supportingEvidenceIds).size) {
-        throw new BadRequestError('All supporting evidence IDs must belong to this investigation.');
+        throw new BadRequestError('Some of this evidence is not in this case.');
       }
     }
 
@@ -901,7 +903,7 @@ export class GraphService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundError('Relationship not found.');
+      throw new NotFoundError('This connection no longer exists.');
     }
 
     await db.transaction(async (tx) => {

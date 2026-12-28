@@ -1,17 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   createCustomRuleSchema,
-  CUSTOM_RULE_KINDS,
-  ENTITY_TYPES,
   EVENT_CATEGORIES,
   formatCategoryLabel,
-  INCONSISTENCY_SEVERITIES,
   type CustomAnalysisRuleRecord,
   type CustomRuleConfig,
   type CustomRuleKind,
-  type EntityType,
-  type EventCategory,
   type InconsistencySeverity,
 } from '@obscura/shared';
 import {
@@ -19,32 +13,118 @@ import {
   Checkbox,
   DatePicker,
   Field,
-  FormSection,
   Input,
   Modal,
   NoticeBanner,
   Select,
   Textarea,
-  type SelectOption,
 } from '@obscura/ui';
 import { api, ApiClientError } from '../../api/client.js';
-import { extractZodFieldErrors, type FieldErrorMap } from '../../lib/validation.js';
-import { useToastStore } from '../../stores/ui-store.js';
+import { labelOptions } from '../../lib/labels.js';
+import { errorText, notifyDone } from '../../lib/notify.js';
+import { SEVERITY_LABELS } from '../../lib/presenters.js';
+import {
+  extractApiFieldErrors,
+  extractZodFieldErrors,
+  type FieldErrorMap,
+} from '../../lib/validation.js';
+import { ENTITY_TYPE_OPTIONS } from '../graph/graph-palette.js';
 
-interface CustomRuleModalProps {
-  open: boolean;
-  onClose: () => void;
-  investigationId: string;
-  existing?: CustomAnalysisRuleRecord | null;
-  onSaved: (rule: CustomAnalysisRuleRecord) => void;
+export const RULE_KIND_LABELS: Record<CustomRuleKind, string> = {
+  keyword_cooccurrence_conflict: 'Two texts use opposite words',
+  entity_attribute_conflict: 'Two records share one detail but not another',
+  entity_missing_attribute: 'A record has no value for a detail',
+  event_date_window_conflict: 'An event is outside the expected dates',
+};
+
+/** The rule in one sentence, as shown in the list of rules. */
+export function describeRule(kind: CustomRuleKind, config: CustomRuleConfig): string {
+  const things =
+    config.entityType && config.entityType !== 'all'
+      ? `records of the kind "${ENTITY_TYPE_OPTIONS.find((o) => o.value === config.entityType)?.label}"`
+      : 'records of any kind';
+  switch (kind) {
+    case 'keyword_cooccurrence_conflict':
+      return `One text says "${config.termA}" and another says "${config.termB}"${config.subjectKeyword ? `, and both mention "${config.subjectKeyword}"` : ''}.`;
+    case 'entity_attribute_conflict':
+      return `Two ${things} have the same ${config.matchAttribute} but a different ${config.compareAttribute}.`;
+    case 'entity_missing_attribute':
+      return `Finds ${things} without ${config.requiredAttribute}.`;
+    case 'event_date_window_conflict': {
+      const bounds = [
+        config.minDate && `before ${config.minDate}`,
+        config.maxDate && `after ${config.maxDate}`,
+        config.requireSupportingEvidence && 'without evidence',
+      ].filter(Boolean);
+      const what =
+        config.eventCategory && config.eventCategory !== 'all'
+          ? `Events of the kind "${formatCategoryLabel(config.eventCategory)}"`
+          : 'Events';
+      return `${what} ${bounds.join(' or ')}.`;
+    }
+  }
 }
 
-const RULE_KIND_LABELS: Record<CustomRuleKind, string> = {
-  entity_attribute_conflict: 'Entity Attribute Conflict (Shared Key, Conflicting Field)',
-  entity_missing_attribute: 'Required Entity Attribute Missing',
-  event_date_window_conflict: 'Event Date Window / Missing Citation Gate',
-  keyword_cooccurrence_conflict: 'Competing Claim Terms Across Sources',
+const EMPTY: Required<CustomRuleConfig> = {
+  entityType: 'all',
+  matchAttribute: '',
+  compareAttribute: '',
+  requiredAttribute: '',
+  eventCategory: 'all',
+  minDate: '',
+  maxDate: '',
+  requireSupportingEvidence: false,
+  subjectKeyword: '',
+  termA: '',
+  termB: '',
 };
+
+/** Keeps only what this kind of rule uses, and says what is still missing. */
+function readConfig(kind: CustomRuleKind, form: Required<CustomRuleConfig>) {
+  const errors: FieldErrorMap = {};
+  const text = (key: 'matchAttribute' | 'compareAttribute' | 'requiredAttribute' | 'termA' | 'termB', message: string) => {
+    const value = form[key].trim();
+    if (!value) errors[key] = message;
+    return value;
+  };
+  let config: CustomRuleConfig;
+  switch (kind) {
+    case 'entity_attribute_conflict':
+      config = {
+        entityType: form.entityType,
+        matchAttribute: text('matchAttribute', 'Which detail do they share?'),
+        compareAttribute: text('compareAttribute', 'Which detail should agree?'),
+      };
+      break;
+    case 'entity_missing_attribute':
+      config = {
+        entityType: form.entityType,
+        requiredAttribute: text('requiredAttribute', 'Which detail must be filled in?'),
+      };
+      break;
+    case 'event_date_window_conflict':
+      config = {
+        eventCategory: form.eventCategory,
+        ...(form.minDate.trim() ? { minDate: form.minDate.trim() } : {}),
+        ...(form.maxDate.trim() ? { maxDate: form.maxDate.trim() } : {}),
+        requireSupportingEvidence: form.requireSupportingEvidence,
+      };
+      if (!config.minDate && !config.maxDate && !config.requireSupportingEvidence) {
+        errors.minDate = 'Give a first or last day, or ask for evidence.';
+      } else if (config.minDate && config.maxDate && config.minDate > config.maxDate) {
+        errors.maxDate = 'The last day is before the first day.';
+      }
+      break;
+    case 'keyword_cooccurrence_conflict':
+      config = {
+        ...(form.subjectKeyword.trim() ? { subjectKeyword: form.subjectKeyword.trim() } : {}),
+        termA: text('termA', 'Type the first word.'),
+        termB: text('termB', 'Type the opposite word.'),
+      };
+      break;
+  }
+  return { config, errors };
+}
 
 export function CustomRuleModal({
   open,
@@ -52,468 +132,250 @@ export function CustomRuleModal({
   investigationId,
   existing,
   onSaved,
-}: CustomRuleModalProps) {
-  const pushToast = useToastStore((s) => s.push);
-
+}: {
+  open: boolean;
+  onClose: () => void;
+  investigationId: string;
+  existing?: CustomAnalysisRuleRecord | null;
+  onSaved: (rule: CustomAnalysisRuleRecord) => void;
+}) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [ruleKind, setRuleKind] = useState<CustomRuleKind>('keyword_cooccurrence_conflict');
+  const [kind, setKind] = useState<CustomRuleKind>('keyword_cooccurrence_conflict');
   const [severity, setSeverity] = useState<InconsistencySeverity>('medium');
-  const [falsePositiveGuidance, setFalsePositiveGuidance] = useState('');
-
-  // Template config fields
-  const [entityType, setEntityType] = useState<EntityType | 'all'>('all');
-  const [matchAttribute, setMatchAttribute] = useState('');
-  const [compareAttribute, setCompareAttribute] = useState('');
-  const [requiredAttribute, setRequiredAttribute] = useState('');
-  const [eventCategory, setEventCategory] = useState<EventCategory | 'all'>('all');
-  const [minDate, setMinDate] = useState('');
-  const [maxDate, setMaxDate] = useState('');
-  const [requireSupportingEvidence, setRequireSupportingEvidence] = useState(false);
-  const [subjectKeyword, setSubjectKeyword] = useState('');
-  const [termA, setTermA] = useState('');
-  const [termB, setTermB] = useState('');
-
-  const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>({});
+  const [guidance, setGuidance] = useState('');
+  const [form, setForm] = useState(EMPTY);
+  const [errors, setErrors] = useState<FieldErrorMap>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  const ruleKindOptions = useMemo<SelectOption[]>(
-    () => CUSTOM_RULE_KINDS.map((k) => ({ value: k, label: RULE_KIND_LABELS[k] })),
-    [],
-  );
-
-  const severityOptions = useMemo<SelectOption[]>(
-    () => INCONSISTENCY_SEVERITIES.map((s) => ({ value: s, label: formatCategoryLabel(s) })),
-    [],
-  );
-
-  const entityTypeOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Entity Types' },
-      ...ENTITY_TYPES.map((t) => ({ value: t, label: formatCategoryLabel(t) })),
-    ],
-    [],
-  );
-
-  const eventCategoryOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Event Categories' },
-      ...EVENT_CATEGORIES.map((c) => ({ value: c, label: formatCategoryLabel(c) })),
-    ],
-    [],
-  );
+  const [saving, setSaving] = useState(false);
+  const set = (change: Partial<typeof EMPTY>) => setForm((prev) => ({ ...prev, ...change }));
 
   useEffect(() => {
     if (!open) return;
     setName(existing?.name ?? '');
     setDescription(existing?.description ?? '');
-    setRuleKind(existing?.ruleKind ?? 'keyword_cooccurrence_conflict');
+    setKind(existing?.ruleKind ?? 'keyword_cooccurrence_conflict');
     setSeverity(existing?.severity ?? 'medium');
-    setFalsePositiveGuidance(existing?.falsePositiveGuidance ?? '');
-
-    const cfg = existing?.config ?? {};
-    setEntityType((cfg.entityType as EntityType | 'all') ?? 'all');
-    setMatchAttribute(cfg.matchAttribute ?? '');
-    setCompareAttribute(cfg.compareAttribute ?? '');
-    setRequiredAttribute(cfg.requiredAttribute ?? '');
-    setEventCategory((cfg.eventCategory as EventCategory | 'all') ?? 'all');
-    setMinDate(cfg.minDate ?? '');
-    setMaxDate(cfg.maxDate ?? '');
-    setRequireSupportingEvidence(Boolean(cfg.requireSupportingEvidence));
-    setSubjectKeyword(cfg.subjectKeyword ?? '');
-    setTermA(cfg.termA ?? '');
-    setTermB(cfg.termB ?? '');
-
-    setFieldErrors({});
+    setGuidance(existing?.falsePositiveGuidance ?? '');
+    setForm({ ...EMPTY, ...existing?.config });
+    setErrors({});
     setFormError(null);
   }, [open, existing?.id]);
 
-  const clearErr = (key: string) => {
-    if (fieldErrors[key]) {
-      setFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }
-    if (formError) setFormError(null);
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
+  const save = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-
-    const config: CustomRuleConfig = {};
-    const extraErrors: FieldErrorMap = {};
-
-    if (ruleKind === 'entity_attribute_conflict') {
-      config.entityType = entityType;
-      config.matchAttribute = matchAttribute.trim();
-      config.compareAttribute = compareAttribute.trim();
-      if (!config.matchAttribute) {
-        extraErrors.matchAttribute = 'Enter the shared identifier attribute key (e.g., imo or passport).';
-      }
-      if (!config.compareAttribute) {
-        extraErrors.compareAttribute = 'Enter the attribute key to compare for conflicts (e.g., flag).';
-      }
-    } else if (ruleKind === 'entity_missing_attribute') {
-      config.entityType = entityType;
-      config.requiredAttribute = requiredAttribute.trim();
-      if (!config.requiredAttribute) {
-        extraErrors.requiredAttribute = 'Enter the required attribute key name.';
-      }
-    } else if (ruleKind === 'event_date_window_conflict') {
-      config.eventCategory = eventCategory;
-      if (minDate.trim()) config.minDate = minDate.trim();
-      if (maxDate.trim()) config.maxDate = maxDate.trim();
-      config.requireSupportingEvidence = requireSupportingEvidence;
-      if (!config.minDate && !config.maxDate && !config.requireSupportingEvidence) {
-        extraErrors.minDate = 'Specify at least one date bound or require supporting evidence.';
-      }
-    } else if (ruleKind === 'keyword_cooccurrence_conflict') {
-      if (subjectKeyword.trim()) config.subjectKeyword = subjectKeyword.trim();
-      config.termA = termA.trim();
-      config.termB = termB.trim();
-      if (!config.termA) extraErrors.termA = 'Enter the first competing claim term.';
-      if (!config.termB) extraErrors.termB = 'Enter the opposing competing claim term.';
-    }
-
+    const { config, errors: missing } = readConfig(kind, form);
     const parsed = createCustomRuleSchema.safeParse({
       name,
-      description,
-      ruleKind,
+      // The sentence says what the rule does, so a description is only needed to add the why.
+      description: description.trim() || describeRule(kind, config),
+      ruleKind: kind,
       severity,
       enabled: existing?.enabled ?? true,
       config,
-      falsePositiveGuidance,
+      falsePositiveGuidance: guidance,
     });
-
-    if (!parsed.success || Object.keys(extraErrors).length > 0) {
-      const zodErrs = parsed.success ? {} : extractZodFieldErrors(parsed);
-      setFieldErrors({ ...zodErrs, ...extraErrors });
-      return;
+    if (!parsed.success || Object.keys(missing).length > 0) {
+      return setErrors({ ...(parsed.success ? {} : extractZodFieldErrors(parsed)), ...missing });
     }
-
-    setFieldErrors({});
-    setSubmitting(true);
+    setErrors({});
+    setSaving(true);
     try {
+      const { ruleKind: _fixed, enabled: _kept, ...changes } = parsed.data;
       const saved = existing
-        ? await api.analysis.updateRule(investigationId, existing.id, {
-            name: parsed.data.name,
-            description: parsed.data.description,
-            severity: parsed.data.severity,
-            config: parsed.data.config,
-            falsePositiveGuidance: parsed.data.falsePositiveGuidance,
-          })
+        ? await api.analysis.updateRule(investigationId, existing.id, changes)
         : await api.analysis.createRule(investigationId, parsed.data);
-
-      pushToast({
-        tone: 'success',
-        title: existing ? 'Custom rule updated' : 'Custom detection rule created',
-        description: 'Run contradiction analysis to evaluate this rule against the investigation.',
-      });
+      notifyDone(existing ? 'Rule saved' : 'Rule added', 'It is used the next time you check for conflicts.');
       onSaved(saved);
       onClose();
     } catch (err) {
-      setFormError(
-        err instanceof ApiClientError ? err.message : 'Unable to save custom detection rule.',
-      );
+      const fields = err instanceof ApiClientError ? extractApiFieldErrors(err) : {};
+      if (Object.keys(fields).length > 0) setErrors(fields);
+      else setFormError(errorText(err));
     } finally {
-      setSubmitting(false);
+      setSaving(false);
     }
   };
+
+  const textField = (
+    key: 'matchAttribute' | 'compareAttribute' | 'requiredAttribute' | 'subjectKeyword' | 'termA' | 'termB',
+    label: string,
+    placeholder: string,
+  ) => (
+    <Field label={label} htmlFor={`rule-${key}`} error={errors[key]}>
+      <Input
+        id={`rule-${key}`}
+        value={form[key]}
+        placeholder={placeholder}
+        invalid={Boolean(errors[key])}
+        onChange={(e) => set({ [key]: e.target.value })}
+      />
+    </Field>
+  );
+  const kindOfRecord = (
+    <Field label="Which records" htmlFor="rule-entity-type">
+      <Select
+        id="rule-entity-type"
+        aria-label="Which records"
+        value={form.entityType}
+        options={[{ value: 'all', label: 'Any kind' }, ...ENTITY_TYPE_OPTIONS]}
+        onChange={(val) => set({ entityType: val as typeof form.entityType })}
+      />
+    </Field>
+  );
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      eyebrow={existing ? 'RULE CONFIGURATION' : 'DETERMINISTIC DETECTION RULE'}
-      icon={<ShieldAlert className="h-4.5 w-4.5" />}
-      accent="amber"
-      title={existing ? 'Edit Custom Detection Rule' : 'Create Custom Detection Rule'}
-      subtitle="Declarative, deterministic rules run safely without executing arbitrary code and produce reviewable signals."
+      title={existing ? 'Edit rule' : 'Add a rule'}
       maxWidthClass="max-w-2xl"
-      footerHint={<span>Deterministic rule · Zero arbitrary code execution</span>}
       footer={
         <>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            form="custom-rule-form"
-            variant="primary"
-            size="sm"
-            loading={submitting}
-          >
-            {existing ? 'Save Rule Changes' : 'Create Rule'}
+          <Button type="submit" form="rule-form" variant="primary" size="sm" loading={saving}>
+            {existing ? 'Save changes' : 'Add rule'}
           </Button>
         </>
       }
     >
-      <form id="custom-rule-form" noValidate onSubmit={handleSubmit} className="space-y-4">
+      <form id="rule-form" noValidate onSubmit={(e) => void save(e)} className="space-y-5">
         {formError && (
           <NoticeBanner tone="danger" role="alert">
             {formError}
           </NoticeBanner>
         )}
-
-        <FormSection
-          index="01"
-          title="Rule Definition"
-          description="Name the discrepancy check, choose its severity, and select a deterministic template."
+        <Field
+          label="Look for"
+          htmlFor="rule-kind"
+          hint={existing ? 'This cannot be changed. Add another rule instead.' : undefined}
         >
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2">
-              <Field label="Rule Name" htmlFor="rule-name" required error={fieldErrors.name}>
-                <Input
-                  id="rule-name"
-                  value={name}
-                  invalid={Boolean(fieldErrors.name)}
-                  onChange={(e) => {
-                    setName(e.target.value);
-                    clearErr('name');
-                  }}
-                  placeholder="e.g., Conflicting Cargo Seal Claims"
-                  autoFocus
-                />
-              </Field>
-            </div>
-            <Field label="Severity" htmlFor="rule-severity">
-              <Select
-                id="rule-severity"
-                aria-label="Rule severity"
-                value={severity}
-                options={severityOptions}
-                onChange={(val) => setSeverity(val as InconsistencySeverity)}
-              />
-            </Field>
-          </div>
+          <Select
+            id="rule-kind"
+            aria-label="Look for"
+            value={kind}
+            options={labelOptions(RULE_KIND_LABELS)}
+            disabled={Boolean(existing)}
+            onChange={(val) => {
+              setKind(val as CustomRuleKind);
+              setErrors({});
+            }}
+          />
+        </Field>
 
-          <Field
-            label="Rule Template"
-            htmlFor="rule-kind"
-            hint={existing ? 'Template type is fixed after creation.' : undefined}
-          >
-            <Select
-              id="rule-kind"
-              aria-label="Rule template kind"
-              value={ruleKind}
-              options={ruleKindOptions}
-              disabled={Boolean(existing)}
-              onChange={(val) => {
-                setRuleKind(val as CustomRuleKind);
-                setFieldErrors({});
-              }}
-            />
-          </Field>
-
-          <Field label="Description" htmlFor="rule-desc" required error={fieldErrors.description}>
-            <Textarea
-              id="rule-desc"
-              rows={2}
-              value={description}
-              invalid={Boolean(fieldErrors.description)}
-              onChange={(e) => {
-                setDescription(e.target.value);
-                clearErr('description');
-              }}
-              placeholder="Explain what inconsistency this rule checks for and why it matters to the case."
-            />
-          </Field>
-        </FormSection>
-
-        <FormSection
-          index="02"
-          title="Rule Parameters"
-          description="Structured inputs evaluated deterministically across investigation records."
-        >
-          {ruleKind === 'entity_attribute_conflict' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Entity Type" htmlFor="cfg-ent-type">
-                <Select
-                  id="cfg-ent-type"
-                  aria-label="Entity type scope"
-                  value={entityType}
-                  options={entityTypeOptions}
-                  onChange={(val) => setEntityType(val as EntityType | 'all')}
-                />
-              </Field>
-              <Field
-                label="Match Attribute"
-                htmlFor="cfg-match-attr"
-                required
-                error={fieldErrors.matchAttribute}
-              >
-                <Input
-                  id="cfg-match-attr"
-                  value={matchAttribute}
-                  invalid={Boolean(fieldErrors.matchAttribute)}
-                  onChange={(e) => {
-                    setMatchAttribute(e.target.value);
-                    clearErr('matchAttribute');
-                  }}
-                  placeholder="e.g., imo"
-                />
-              </Field>
-              <Field
-                label="Compare Attribute"
-                htmlFor="cfg-cmp-attr"
-                required
-                error={fieldErrors.compareAttribute}
-              >
-                <Input
-                  id="cfg-cmp-attr"
-                  value={compareAttribute}
-                  invalid={Boolean(fieldErrors.compareAttribute)}
-                  onChange={(e) => {
-                    setCompareAttribute(e.target.value);
-                    clearErr('compareAttribute');
-                  }}
-                  placeholder="e.g., flag"
-                />
-              </Field>
+        <div className="space-y-4 rounded-md bg-sunk p-4">
+          {kind === 'keyword_cooccurrence_conflict' && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                {textField('termA', 'One text says', 'sealed')}
+                {textField('termB', 'Another says', 'unsealed')}
+              </div>
+              {textField('subjectKeyword', 'Only if both mention (optional)', 'container')}
+              <p className="text-xs text-soft">
+                Evidence, events and notes are compared. Whole words count: "sealed" does not match
+                "unsealed".
+              </p>
+            </>
+          )}
+          {kind === 'entity_attribute_conflict' && (
+            <div className="grid gap-4 sm:grid-cols-3">
+              {kindOfRecord}
+              {textField('matchAttribute', 'Same', 'imo')}
+              {textField('compareAttribute', 'But different', 'flag')}
             </div>
           )}
-
-          {ruleKind === 'entity_missing_attribute' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Entity Type" htmlFor="cfg-miss-type">
-                <Select
-                  id="cfg-miss-type"
-                  aria-label="Entity type scope"
-                  value={entityType}
-                  options={entityTypeOptions}
-                  onChange={(val) => setEntityType(val as EntityType | 'all')}
-                />
-              </Field>
-              <Field
-                label="Required Attribute Key"
-                htmlFor="cfg-req-attr"
-                required
-                error={fieldErrors.requiredAttribute}
-              >
-                <Input
-                  id="cfg-req-attr"
-                  value={requiredAttribute}
-                  invalid={Boolean(fieldErrors.requiredAttribute)}
-                  onChange={(e) => {
-                    setRequiredAttribute(e.target.value);
-                    clearErr('requiredAttribute');
-                  }}
-                  placeholder="e.g., passport or registration_id"
-                />
-              </Field>
+          {kind === 'entity_missing_attribute' && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {kindOfRecord}
+              {textField('requiredAttribute', 'Must have', 'passport')}
             </div>
           )}
-
-          {ruleKind === 'event_date_window_conflict' && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <Field label="Event Category" htmlFor="cfg-evt-cat">
+          {kind === 'event_date_window_conflict' && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Field label="Which events" htmlFor="rule-event-kind">
                   <Select
-                    id="cfg-evt-cat"
-                    aria-label="Event category scope"
-                    value={eventCategory}
-                    options={eventCategoryOptions}
-                    onChange={(val) => setEventCategory(val as EventCategory | 'all')}
+                    id="rule-event-kind"
+                    aria-label="Which events"
+                    value={form.eventCategory}
+                    options={[
+                      { value: 'all', label: 'Any kind' },
+                      ...EVENT_CATEGORIES.map((c) => ({ value: c, label: formatCategoryLabel(c) })),
+                    ]}
+                    onChange={(val) => set({ eventCategory: val as typeof form.eventCategory })}
                   />
                 </Field>
-                <Field label="Min Date" htmlFor="cfg-min-date" error={fieldErrors.minDate}>
+                <Field label="First day" htmlFor="rule-min" error={errors.minDate}>
                   <DatePicker
-                    id="cfg-min-date"
-                    aria-label="Min Date"
-                    value={minDate}
-                    onChange={(val) => {
-                      setMinDate(val);
-                      clearErr('minDate');
-                    }}
-                    placeholder="2026-01-01"
+                    id="rule-min"
+                    aria-label="First day"
+                    value={form.minDate}
+                    onChange={(minDate) => set({ minDate })}
                   />
                 </Field>
-                <Field label="Max Date" htmlFor="cfg-max-date">
+                <Field label="Last day" htmlFor="rule-max" error={errors.maxDate}>
                   <DatePicker
-                    id="cfg-max-date"
-                    aria-label="Max Date"
-                    value={maxDate}
-                    onChange={setMaxDate}
-                    placeholder="2026-12-31"
+                    id="rule-max"
+                    aria-label="Last day"
+                    value={form.maxDate}
+                    onChange={(maxDate) => set({ maxDate })}
                   />
                 </Field>
               </div>
               <Checkbox
-                checked={requireSupportingEvidence}
-                onChange={(checked) => {
-                  setRequireSupportingEvidence(checked);
-                  clearErr('minDate');
-                }}
-                label={
-                  <span className="text-xs text-[#C2C9D6]">
-                    Also flag matching events that have zero linked supporting evidence
-                  </span>
-                }
+                checked={form.requireSupportingEvidence}
+                onChange={(requireSupportingEvidence) => set({ requireSupportingEvidence })}
+                label="Also find events with no evidence"
               />
-            </div>
+            </>
           )}
+        </div>
 
-          {ruleKind === 'keyword_cooccurrence_conflict' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field
-                label="Subject Keyword (optional)"
-                htmlFor="cfg-subject"
-                hint="Limits matches to records mentioning this subject"
-              >
-                <Input
-                  id="cfg-subject"
-                  value={subjectKeyword}
-                  onChange={(e) => setSubjectKeyword(e.target.value)}
-                  placeholder="e.g., meridian"
-                />
-              </Field>
-              <Field label="Claim Term A" htmlFor="cfg-term-a" required error={fieldErrors.termA}>
-                <Input
-                  id="cfg-term-a"
-                  value={termA}
-                  invalid={Boolean(fieldErrors.termA)}
-                  onChange={(e) => {
-                    setTermA(e.target.value);
-                    clearErr('termA');
-                  }}
-                  placeholder="e.g., sealed"
-                />
-              </Field>
-              <Field label="Opposing Term B" htmlFor="cfg-term-b" required error={fieldErrors.termB}>
-                <Input
-                  id="cfg-term-b"
-                  value={termB}
-                  invalid={Boolean(fieldErrors.termB)}
-                  onChange={(e) => {
-                    setTermB(e.target.value);
-                    clearErr('termB');
-                  }}
-                  placeholder="e.g., unsealed"
-                />
-              </Field>
-            </div>
-          )}
-        </FormSection>
-
-        <FormSection
-          index="03"
-          title="False-Positive Considerations"
-          description="Document benign scenarios so reviewers evaluate automated signals critically."
-        >
-          <Field label="Guidance for Reviewers" htmlFor="rule-fp">
-            <Textarea
-              id="rule-fp"
-              rows={2}
-              value={falsePositiveGuidance}
-              onChange={(e) => setFalsePositiveGuidance(e.target.value)}
-              placeholder="e.g., Seals may be broken legitimately during documented customs inspections."
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <Field label="Name of the rule" htmlFor="rule-name" error={errors.name}>
+              <Input
+                id="rule-name"
+                value={name}
+                invalid={Boolean(errors.name)}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+          </div>
+          <Field label="How serious" htmlFor="rule-severity">
+            <Select
+              id="rule-severity"
+              aria-label="How serious"
+              value={severity}
+              options={labelOptions(SEVERITY_LABELS)}
+              onChange={(val) => setSeverity(val as InconsistencySeverity)}
             />
           </Field>
-        </FormSection>
+        </div>
+        <Field label="Why it matters (optional)" htmlFor="rule-desc" error={errors.description}>
+          <Textarea
+            id="rule-desc"
+            rows={2}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="When it can be harmless (optional)"
+          htmlFor="rule-guidance"
+          hint="Shown beside every conflict this rule finds."
+          error={errors.falsePositiveGuidance}
+        >
+          <Textarea
+            id="rule-guidance"
+            rows={2}
+            value={guidance}
+            onChange={(e) => setGuidance(e.target.value)}
+          />
+        </Field>
       </form>
     </Modal>
   );

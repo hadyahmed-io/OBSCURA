@@ -12,17 +12,20 @@ OBSCURA assembles comprehensive forensic intelligence dossiers directly from per
   4. `unresolvedQuestions` (aggregated open questions across hypotheses, untriaged flags, and unanchored events)
   5. `methodologyAndLimitations` (transparent algorithmic and epistemic boundaries)
 - **Custom Multi-Page PDF 1.4 Writer (`pdf-writer.ts`)**:
-  - Zero-dependency, standards-compliant PDF 1.4 binary generator producing A4 dossiers with standard Type1 fonts (`Helvetica`, `Helvetica-Bold`, `Courier`), automatic line wrapping, running headers/footers (`Page X of Y`), section accent bars, epistemic notices, `[FICTIONAL DEMONSTRATION]` watermarks when `isDemo === true`, and byte-accurate `xref` cross-reference tables.
+  - Zero-dependency, standards-compliant PDF 1.4 binary generator producing A4 dossiers with standard Type1 fonts (`Helvetica`, `Helvetica-Bold`, `Courier`), automatic line wrapping, running headers/footers (`Page X of Y`), a "Made-up example" notice when `isDemo === true`, a notice when text in the case cannot be drawn with these fonts, and byte-accurate `xref` cross-reference tables.
+- **Print**: the report page prints as a document in any script the browser can show. The words for stored values come from `packages/shared/src/utilities/labels.ts`, so screen, print and PDF always agree.
 - **Structured JSON Export (`GET /api/v1/investigations/:id/report/json`)**: Exports the complete versioned (`1.0.0`) machine-readable JSON document and records a `report.generated` audit entry.
 
 ---
 
 ## 2. Checksummed Investigation Backup & Restore
 
-- **Export (`GET /api/v1/investigations/:id/backup`)**: Produces a self-contained `.json` archive (`format: "obscura.investigation.backup"`, `version: 1`) containing investigation metadata, tags, analyst notes, evidence metadata + extracted text, entities, relationships, timeline events, custom contradiction rules, and hypotheses + evidence links, sealed with a `checksumSha256` computed over recursively key-sorted canonical JSON.
+- **Export (`GET /api/v1/investigations/:id/backup`)**: Produces a self-contained `.json` archive (`format: "obscura.investigation.backup"`, `version: 1`) containing investigation metadata, tags, analyst notes, evidence metadata + extracted text, entities, relationships, timeline events, custom contradiction rules, hypotheses + evidence links, and decisions about conflicts (`reviews`), sealed with a `checksumSha256` computed over recursively key-sorted canonical JSON.
 - **Restore (`POST /api/v1/investigations/restore`)**:
   - Re-computes the canonical SHA-256 digest and verifies it with `crypto.timingSafeEqual` before mutating the database; tampered or corrupted archives are rejected with `400 Bad Request`.
   - Runs transactionally with fresh UUID remapping across all entities, evidence, events, relationships, and hypotheses so restored cases remain strictly isolated inside the authenticated investigator's account.
+  - Conflicts are detected again after restoring. A decision is put back when exactly one conflict has the same rule and the same records; if equal names make that ambiguous, the conflict is left unsettled.
+  - Original evidence files are not part of a backup. Restored evidence keeps its text and checksum but reports that it has no file.
 
 ---
 

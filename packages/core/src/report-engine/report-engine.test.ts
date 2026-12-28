@@ -324,7 +324,7 @@ describe('@obscura/core report-engine', () => {
     const report = buildInvestigationReport(createSampleReportInput());
 
     expect(report.schemaVersion).toBe('1.0.0');
-    expect(report.fictionalDemoNotice).toContain('FICTIONAL DEMONSTRATION');
+    expect(report.fictionalDemoNotice).toContain('made-up example');
     expect(report.sourcedRecords.evidenceInventory.map((e) => e.refCode)).toEqual([
       'EV-001',
       'EV-002',
@@ -353,7 +353,42 @@ describe('@obscura/core report-engine', () => {
     expect(rawPdf.trim().endsWith('%%EOF')).toBe(true);
     expect(rawPdf).toContain('Operation Glass Harbor');
     expect(rawPdf).toContain('[EV-001]');
-    expect(rawPdf).toContain('FICTIONAL DEMONSTRATION');
-    expect(rawPdf).toContain('EPISTEMIC INTEGRITY');
+    expect(rawPdf).toContain('Made-up example');
+    expect(rawPdf).toContain('three things apart');
+  });
+
+  it('keeps accented letters in the PDF and says so when a script cannot be drawn', () => {
+    const latin = createSampleReportInput();
+    const accented = buildInvestigationReport({
+      ...latin,
+      investigation: { ...latin.investigation, description: 'Café Müller — 40 € (paid)' },
+    });
+    const pdf = new TextDecoder('latin1').decode(renderReportToPdf(accented));
+    expect(pdf).toContain('Caf\\351 M\\374ller \\227 40 \\200 \\(paid\\)');
+    expect(pdf).not.toContain('Some text is missing');
+
+    const arabic = buildInvestigationReport({
+      ...latin,
+      investigation: { ...latin.investigation, description: 'تقرير الميناء' },
+    });
+    expect(new TextDecoder('latin1').decode(renderReportToPdf(arabic))).toContain(
+      'Some text is missing',
+    );
+  });
+
+  it('prints a long title and every detail of a person in full', () => {
+    const input = createSampleReportInput();
+    const longTitle = `Inspection ${'of the cold store '.repeat(8)}ends here`;
+    const attributes = Object.fromEntries(
+      Array.from({ length: 9 }, (_, i) => [`detail_${i}`, `value-${i}`]),
+    );
+    const report = buildInvestigationReport({
+      ...input,
+      evidence: input.evidence.map((ev, i) => (i === 0 ? { ...ev, title: longTitle } : ev)),
+      entities: input.entities.map((ent, i) => (i === 0 ? { ...ent, attributes } : ent)),
+    });
+    const pdf = new TextDecoder('latin1').decode(renderReportToPdf(report));
+    expect(pdf).toContain('ends here');
+    expect(pdf).toContain('value-8');
   });
 });

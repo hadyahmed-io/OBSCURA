@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from './App.js';
 import { useAuthStore } from './stores/auth-store.js';
 
-describe('@obscura/web Phase 1 UI', () => {
+describe('@obscura/web signing in and getting around', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAuthStore.setState({
@@ -14,7 +14,7 @@ describe('@obscura/web Phase 1 UI', () => {
     });
   });
 
-  it('redirects unauthenticated users to the sign-in screen and toggles registration mode', async () => {
+  it('asks people to sign in, and explains what is missing when they create an account', async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter initialEntries={['/']}>
@@ -22,23 +22,18 @@ describe('@obscura/web Phase 1 UI', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('OBSCURA')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /sign in to workspace/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /create investigator account/i }));
-    expect(screen.getByLabelText(/investigator display name/i)).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /initialize investigator account/i }),
-    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Create an account' }));
+    expect(screen.getByLabelText('Your name')).toBeInTheDocument();
 
-    // Verify custom forensic validation triggers inline alerts without native browser tooltips
-    await user.click(screen.getByRole('button', { name: /initialize investigator account/i }));
-    expect(screen.getByText(/display name must be at least 2 characters/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(screen.getByText(/your name must be at least 2 characters/i)).toBeInTheDocument();
     expect(screen.getByText(/enter a valid email address/i)).toBeInTheDocument();
     expect(screen.getByText(/password must be at least 10 characters/i)).toBeInTheDocument();
   });
 
-  it('renders all 12 persistent navigation sections when authenticated', async () => {
+  it('offers every section that needs no case, and a way to start without any case', async () => {
     useAuthStore.setState({
       status: 'authenticated',
       session: {
@@ -55,9 +50,10 @@ describe('@obscura/web Phase 1 UI', () => {
       },
     });
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    // A response can be read once, and the page asks for several things.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
       new Response(
-        JSON.stringify({
+        String(input).includes('/inconsistencies') ? '[]' : JSON.stringify({
           metrics: {
             activeInvestigations: 1,
             totalInvestigations: 1,
@@ -72,7 +68,9 @@ describe('@obscura/web Phase 1 UI', () => {
           recentInvestigations: [],
           recentEvidence: [],
           recentActivity: [],
-          systemStatus: { databaseDriver: 'pglite', phase: 2, uptimeSeconds: 12 },
+          systemStatus: { databaseDriver: 'pglite', uptimeSeconds: 12 },
+          items: [],
+          total: 0,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -84,28 +82,10 @@ describe('@obscura/web Phase 1 UI', () => {
       </MemoryRouter>,
     );
 
-    const expectedNavLabels = [
-      'Command Center',
-      'Investigations',
-      'Evidence Repository',
-      'Entity Explorer',
-      'Relationship Graph',
-      'Timeline',
-      'Analysis',
-      'Hypotheses',
-      'Global Search',
-      'Reports',
-      'Activity Log',
-      'Settings',
-    ];
-
-    await screen.findByText('Active Cases');
-
-    const sidebar = screen.getByRole('complementary', { name: /primary navigation/i });
-    const nav = within(sidebar);
-
-    for (const label of expectedNavLabels) {
-      expect(nav.getByRole('link', { name: new RegExp(label, 'i') })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Start with a case' })).toBeInTheDocument();
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    for (const label of ['Home', 'Cases', 'Search', 'Activity', 'Settings']) {
+      expect(nav.getByRole('link', { name: label })).toBeInTheDocument();
     }
   });
 });

@@ -36,6 +36,7 @@ import {
   type RelationshipType,
   type TimestampPrecision,
 } from '@obscura/shared';
+import type { LocalEvidenceStorage } from '@obscura/storage';
 import type { AnalysisService } from './analysis-service.js';
 import type { AuditService } from './audit-service.js';
 
@@ -92,6 +93,7 @@ export class DemoService {
     private readonly database: ObscuraDatabase,
     private readonly auditService: AuditService,
     private readonly analysisService: AnalysisService,
+    private readonly storage: LocalEvidenceStorage,
   ) {}
 
   async seedDemo(userId: string): Promise<DemoSeedResult> {
@@ -106,7 +108,7 @@ export class DemoService {
     const db = this.database.db;
     // Strictly delete ONLY demo investigations (`isDemo = true`) belonging to this user.
     // Delete hypotheses first so `hypothesis_evidence.evidence_id ON DELETE RESTRICT` never blocks cascade.
-    await db.transaction(async (tx) => {
+    const removed = await db.transaction(async (tx) => {
       const existingDemos = await tx
         .select({ id: investigations.id })
         .from(investigations)
@@ -116,7 +118,11 @@ export class DemoService {
         await tx.delete(hypotheses).where(eq(hypotheses.investigationId, demo.id));
         await tx.delete(investigations).where(eq(investigations.id, demo.id));
       }
+      return existingDemos;
     });
+    for (const demo of removed) {
+      await this.storage.deleteInvestigationBlobs(demo.id);
+    }
 
     return this.createFreshDemo(userId, 'demo.reset');
   }
@@ -1096,7 +1102,7 @@ export class DemoService {
         {
           title: 'Fictional Case Briefing — Origin & Scope',
           content:
-            'This demonstration workspace uses 100% fictional entities and evidence to showcase OBSCURA end-to-end: integrity hashes, graph centrality, multi-timezone reconstruction, explainable contradiction rules, ACH competing hypotheses, and PDF/JSON dossier reporting.',
+            'Everything in this case is invented. It is here to try things out: open the files, follow the connections, read the timeline in different time zones, settle the conflicts and compare the theories.',
           label: 'source_reported',
         },
         {

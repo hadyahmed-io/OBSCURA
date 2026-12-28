@@ -85,7 +85,7 @@ describe('@obscura/api Phase 7 Reports, Backup/Restore & Demo Mode integration t
     });
     expect(reportPreviewRes.statusCode).toBe(200);
     const reportDoc = reportPreviewRes.json() as InvestigationReportDocument;
-    expect(reportDoc.fictionalDemoNotice).toContain('FICTIONAL DEMONSTRATION');
+    expect(reportDoc.fictionalDemoNotice).toContain('made-up example');
     expect(reportDoc.sourcedRecords.evidenceInventory.length).toBeGreaterThanOrEqual(20);
     expect(reportDoc.sourcedRecords.timeline.events.length).toBeGreaterThanOrEqual(15);
     expect(reportDoc.analyticalFindings.inconsistencies.length).toBeGreaterThanOrEqual(5);

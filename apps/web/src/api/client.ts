@@ -91,10 +91,70 @@ export interface SessionListItem {
 export interface HealthResponse {
   status: string;
   service: string;
-  phase: number;
   databaseDriver: 'postgres' | 'pglite';
   uptimeSeconds: number;
   timestamp: string;
+}
+
+/** Called when the server says a session that was in use is no longer valid. */
+let onSessionEnded: (() => void) | null = null;
+
+export function setSessionEndedHandler(handler: (() => void) | null): void {
+  onSessionEnded = handler;
+}
+
+/** `fetch`, with an unreachable server reported as a normal, readable error. */
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { credentials: 'include', ...init });
+  } catch {
+    throw new ApiClientError(
+      0,
+      'NETWORK_ERROR',
+      'The Obscura server did not answer. Check that it is running, then try again.',
+    );
+  }
+}
+
+/** Something was saved. The rail listens, so its counts are never out of date. */
+function announceChange(): void {
+  window.dispatchEvent(new Event('obscura:saved'));
+}
+
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  if (!text) return { ok: true, value: null };
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Turns a failed response into an error, whatever the body looks like. */
+function toError(response: Response, text: string, fallback: string): ApiClientError {
+  const parsed = parseJson(text);
+  const payload = parsed.ok ? (parsed.value as ApiErrorPayload | null) : null;
+  if (response.status === 401) onSessionEnded?.();
+  return new ApiClientError(
+    response.status,
+    payload?.error?.code ?? 'HTTP_ERROR',
+    payload?.error?.message ?? `${fallback} (error ${response.status}).`,
+    payload?.error?.details,
+  );
+}
+
+async function readResponse<T>(response: Response, fallback: string): Promise<T> {
+  const text = await response.text();
+  if (!response.ok) throw toError(response, text, fallback);
+  const parsed = parseJson(text);
+  if (!parsed.ok) {
+    throw new ApiClientError(
+      response.status,
+      'INVALID_RESPONSE',
+      'The answer did not come from the Obscura server. Check your connection, then try again.',
+    );
+  }
+  return parsed.value as T;
 }
 
 async function request<T>(
@@ -129,27 +189,28 @@ async function request<T>(
     headers['X-CSRF-Token'] = activeCsrfToken;
   }
 
-  const response = await fetch(url, {
+  const response = await send(url, {
     method,
     headers,
-    credentials: 'include',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
+  const result = await readResponse<T>(response, 'The request failed');
+  if (method !== 'GET') announceChange();
+  return result;
+}
 
-  const text = await response.text();
-  const parsed = text ? (JSON.parse(text) as unknown) : null;
-
-  if (!response.ok) {
-    const errPayload = parsed as ApiErrorPayload | null;
-    throw new ApiClientError(
-      response.status,
-      errPayload?.error?.code ?? 'HTTP_ERROR',
-      errPayload?.error?.message ?? `Request failed with status ${response.status}`,
-      errPayload?.error?.details,
-    );
+/** Reads the file name, preferring the UTF-8 form so Arabic and accented names survive. */
+function filenameFromHeader(header: string | null): string | null {
+  if (!header) return null;
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      // Fall through to the plain form.
+    }
   }
-
-  return parsed as T;
+  return /filename="([^"]+)"/i.exec(header)?.[1] ?? null;
 }
 
 export const api = {
@@ -318,25 +379,13 @@ export const api = {
       url: string,
       fallbackFilename: string,
     ): Promise<{ filename: string; byteLength: number }> => {
-      const response = await fetch(url, {
-        method: 'GET',
-        credentials: 'include',
-      });
+      const response = await send(url, { method: 'GET' });
       if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        let msg = `Download failed with status ${response.status}`;
-        try {
-          const parsed = JSON.parse(text) as ApiErrorPayload;
-          if (parsed?.error?.message) msg = parsed.error.message;
-        } catch {
-          // ignore
-        }
-        throw new ApiClientError(response.status, 'DOWNLOAD_FAILED', msg);
+        throw toError(response, await response.text().catch(() => ''), 'The download failed');
       }
       const blob = await response.blob();
-      const cd = response.headers.get('content-disposition') ?? '';
-      const match = /filename="([^"]+)"/i.exec(cd);
-      const filename = match?.[1] ?? fallbackFilename;
+      const filename =
+        filenameFromHeader(response.headers.get('content-disposition')) ?? fallbackFilename;
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
@@ -476,25 +525,14 @@ export const api = {
         headers['X-CSRF-Token'] = activeCsrfToken;
       }
 
-      const response = await fetch(`/api/v1/investigations/${investigationId}/evidence/upload`, {
+      const response = await send(`/api/v1/investigations/${investigationId}/evidence/upload`, {
         method: 'POST',
         headers,
-        credentials: 'include',
         body: form,
       });
-
-      const text = await response.text();
-      const parsed = text ? (JSON.parse(text) as unknown) : null;
-      if (!response.ok) {
-        const errPayload = parsed as ApiErrorPayload | null;
-        throw new ApiClientError(
-          response.status,
-          errPayload?.error?.code ?? 'HTTP_ERROR',
-          errPayload?.error?.message ?? `Upload failed with status ${response.status}`,
-          errPayload?.error?.details,
-        );
-      }
-      return parsed as EvidenceDetail;
+      const added = await readResponse<EvidenceDetail>(response, 'The upload failed');
+      announceChange();
+      return added;
     },
 
     createManual: (investigationId: string, body: CreateManualEvidenceInput) =>

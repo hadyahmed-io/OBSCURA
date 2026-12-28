@@ -55,13 +55,16 @@ Runs sequentially (`pool: 'forks', fileParallelism: false` in `apps/api/vitest.c
 7. `report-demo-api.test.ts`: JSON/PDF dossier export, canonical SHA-256 backup/restore, tampered checksum rejection (`400`), idempotent demo seed, isolated demo reset.
 8. `edge-cases-api.test.ts`: Empty investigations across all modules, cross-user isolation across all routes, CSRF enforcement, path-traversal filename sanitization, duplicate binary uploads, oversized upload rejection (`413`), concurrent parallel mutations, malformed payload `400 VALIDATION_ERROR`.
 
+9. `data-integrity-api.test.ts`: failures that once lost or corrupted data, among them dangling references after deleting, non-Latin file names, sessions after a password change, and decisions about conflicts in backups.
+
 ### Layer 4 — Frontend Component & Playwright E2E Tests
 
-- **`@obscura/web`** (`App.test.tsx`, `VirtualList.test.tsx`): Route auth guards, inline Zod form validation (confirming zero browser native tooltips), 12-section navigation bar, 2,000-row virtual scroll DOM windowing, and Modal ARIA + Escape keyboard accessibility.
+- **`@obscura/web`** (`App.test.tsx`, `VirtualList.test.tsx`): Route auth guards, inline Zod form validation, navigation, session handling (`session.test.ts`), map label placement, time zone conversion, 2,000-row virtual scroll DOM windowing, and Modal ARIA + Escape keyboard accessibility.
 - **Playwright E2E** ([tests/e2e/obscura.e2e.spec.ts](../tests/e2e/obscura.e2e.spec.ts)): Drives real Chromium end-to-end against live Vite + Fastify servers:
-  - Registration + inline validation + zero `<select>` / `<input type="range">` DOM check.
-  - Full investigator workflow: create case → upload evidence with Web Worker SHA-256 → create entity → record overlapping conflicting-location events → run contradiction analysis → formulate hypothesis → export PDF (`application/pdf`) & JSON dossiers → verify Activity Log.
-  - Fictional demo tour: launch 8-step Guided Demo Tour on *Operation Glass Harbor*, confirm auto-scoped counts (`22` evidence, `14` entities), reset demo from Settings, and assert user's real investigation remains intact.
+  - One case from start to finish: account → evidence → person → events in two places at once → conflict found and settled → theory → search → report as PDF and data → backup restored with the decision intact → activity.
+  - The example case: tour, counts, and starting it over without touching another case.
+  - Large uploads, including Arabic file names and text (`large-uploads.e2e.spec.ts`).
+  - The server these tests start keeps its data in a temporary folder. If Obscura is already running, the tests use that one instead, so stop it first to keep test accounts out of your data.
 
 ## 3. Troubleshooting Playwright Locally
 

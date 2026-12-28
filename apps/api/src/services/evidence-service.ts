@@ -67,6 +67,8 @@ import {
   ForbiddenError,
   NotFoundError,
 } from '../errors/http-errors.js';
+import { attachmentDisposition } from '../utils/http.js';
+import { containsPattern, dropEvidenceReferences } from '../utils/sql.js';
 import type { AuditService } from './audit-service.js';
 
 type TransactionClient = Parameters<Parameters<ObscuraDatabase['db']['transaction']>[0]>[0];
@@ -101,10 +103,10 @@ export class EvidenceService {
       .where(eq(investigations.id, investigationId))
       .limit(1);
     if (!inv) {
-      throw new NotFoundError('Investigation not found.');
+      throw new NotFoundError('This case does not exist, or was deleted.');
     }
     if (inv.ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
     return inv;
   }
@@ -325,13 +327,7 @@ export class EvidenceService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const pattern = `%${query.search.trim()}%`;
-      const extMatches = await db
-        .select({ evidenceId: extractedContents.evidenceId })
-        .from(extractedContents)
-        .where(ilike(extractedContents.extractedText, pattern));
-      const extIds = Array.from(new Set(extMatches.map((r) => r.evidenceId)));
-
+      const pattern = containsPattern(query.search);
       const clauses = [
         ilike(evidence.title, pattern),
         ilike(evidence.description, pattern),
@@ -339,10 +335,14 @@ export class EvidenceService {
         ilike(evidence.originalFilename, pattern),
         ilike(evidence.notes, pattern),
         ilike(evidence.sha256Hash, pattern),
+        inArray(
+          evidence.id,
+          db
+            .select({ evidenceId: extractedContents.evidenceId })
+            .from(extractedContents)
+            .where(ilike(extractedContents.extractedText, pattern)),
+        ),
       ];
-      if (extIds.length > 0) {
-        clauses.push(inArray(evidence.id, extIds));
-      }
       conditions.push(or(...clauses)!);
     }
 
@@ -439,7 +439,7 @@ export class EvidenceService {
     let stored = params.stored;
     if (!stored) {
       if (!params.stream) {
-        throw new BadRequestError('A file upload stream is required.');
+        throw new BadRequestError('Choose a file first.');
       }
       stored = await this.storeUploadedStream(investigationId, params.stream);
     }
@@ -711,7 +711,7 @@ export class EvidenceService {
       .limit(1);
 
     if (!row) {
-      throw new NotFoundError('Evidence item not found.');
+      throw new NotFoundError('This evidence no longer exists.');
     }
 
     const [summary] = await this.hydrateSummaries([row]);
@@ -939,7 +939,7 @@ export class EvidenceService {
       .limit(1);
 
     if (!row) {
-      throw new NotFoundError('Evidence item not found.');
+      throw new NotFoundError('This evidence no longer exists.');
     }
 
     const checkedAt = new Date().toISOString();
@@ -950,10 +950,12 @@ export class EvidenceService {
         hasFile: false,
         fileExists: false,
         expectedHash: row.sha256Hash,
-        actualHash: row.sha256Hash,
-        verified: Boolean(row.sha256Hash),
+        actualHash: null,
+        verified: false,
         checkedAt,
-        note: 'Manual record without an attached binary file. Stored text hash recorded at creation.',
+        note: row.provenance?.restoredFromBackup
+          ? 'This record came from a backup, and backups do not contain the original files. There is nothing to check against the recorded fingerprint.'
+          : 'This record was typed in and has no file, so there is nothing to check.',
       };
     }
 
@@ -1005,10 +1007,10 @@ export class EvidenceService {
       .limit(1);
 
     if (!row) {
-      throw new NotFoundError('Evidence item not found.');
+      throw new NotFoundError('This evidence no longer exists.');
     }
     if (!row.storageKey) {
-      throw new BadRequestError('Only file-backed evidence items can be reprocessed from original storage.');
+      throw new BadRequestError('This evidence has no file to read again.');
     }
 
     const bytes = await this.storage.readBuffer(row.storageKey);
@@ -1084,12 +1086,12 @@ export class EvidenceService {
       .limit(1);
 
     if (!row || !row.storageKey) {
-      throw new NotFoundError('No stored file exists for this evidence record.');
+      throw new NotFoundError('This evidence has no file.');
     }
 
     const exists = await this.storage.exists(row.storageKey);
     if (!exists) {
-      throw new NotFoundError('Stored evidence file is missing from isolated storage.');
+      throw new NotFoundError('The file is missing from storage.');
     }
 
     const mime = row.mimeType ?? 'application/octet-stream';
@@ -1099,9 +1101,7 @@ export class EvidenceService {
     return {
       stream: this.storage.createReadStream(row.storageKey),
       mimeType: allowInline ? mime : 'application/octet-stream',
-      disposition: allowInline
-        ? `inline; filename="${filename.replace(/"/g, '')}"`
-        : `attachment; filename="${filename.replace(/"/g, '')}"`,
+      disposition: attachmentDisposition(filename, allowInline),
       fileSize: row.fileSize,
     };
   }
@@ -1122,11 +1122,12 @@ export class EvidenceService {
 
     if (linkedHyp.length > 0) {
       throw new ConflictError(
-        'Cannot delete evidence that is linked to a hypothesis. Unlink it from hypotheses first.',
+        'A theory relies on this evidence. Unlink it there first.',
       );
     }
 
     await this.database.db.transaction(async (tx) => {
+      await dropEvidenceReferences(tx, investigationId, evidenceId);
       await tx
         .delete(evidence)
         .where(and(eq(evidence.id, evidenceId), eq(evidence.investigationId, investigationId)));
@@ -1223,7 +1224,7 @@ export class EvidenceService {
           .where(and(eq(entities.id, input.entityId), eq(entities.investigationId, investigationId)))
           .limit(1);
         if (!ent) {
-          throw new NotFoundError('Entity not found in this investigation.');
+          throw new NotFoundError('This person or thing is not in this case.');
         }
         entityId = ent.id;
         entityName = ent.name;
@@ -1331,7 +1332,7 @@ export class EvidenceService {
           .where(and(eq(events.id, input.eventId), eq(events.investigationId, investigationId)))
           .limit(1);
         if (!evt) {
-          throw new NotFoundError('Event not found in this investigation.');
+          throw new NotFoundError('This event is not in this case.');
         }
         eventId = evt.id;
         eventTitle = evt.title;
@@ -1411,6 +1412,10 @@ export class EvidenceService {
         .where(
           and(eq(evidenceEvents.evidenceId, evidenceId), eq(evidenceEvents.eventId, eventId)),
         );
+      await tx
+        .update(events)
+        .set({ supportingEvidenceIds: sql`${events.supportingEvidenceIds} - ${evidenceId}::text` })
+        .where(and(eq(events.id, eventId), eq(events.investigationId, investigationId)));
 
       await this.auditService.record(
         {

@@ -3,20 +3,20 @@ import type { TimestampPrecision } from '@obscura/shared';
 export const UNSPECIFIED_TIMEZONE = 'UNSPECIFIED';
 
 export const COMMON_TIMEZONES = [
-  { value: 'UTC', label: 'UTC (Coordinated Universal Time)' },
-  { value: UNSPECIFIED_TIMEZONE, label: 'Unspecified (Local — Do Not Assume UTC)' },
-  { value: 'America/New_York', label: 'America/New_York (Eastern)' },
-  { value: 'America/Chicago', label: 'America/Chicago (Central)' },
-  { value: 'America/Denver', label: 'America/Denver (Mountain)' },
-  { value: 'America/Los_Angeles', label: 'America/Los_Angeles (Pacific)' },
-  { value: 'Europe/London', label: 'Europe/London (UK)' },
-  { value: 'Europe/Berlin', label: 'Europe/Berlin (Central Europe)' },
-  { value: 'Europe/Paris', label: 'Europe/Paris (Central Europe)' },
-  { value: 'Africa/Cairo', label: 'Africa/Cairo (EET)' },
-  { value: 'Asia/Dubai', label: 'Asia/Dubai (GST)' },
-  { value: 'Asia/Singapore', label: 'Asia/Singapore (SGT)' },
-  { value: 'Asia/Tokyo', label: 'Asia/Tokyo (JST)' },
-  { value: 'Australia/Sydney', label: 'Australia/Sydney (AET)' },
+  { value: 'UTC', label: 'UTC' },
+  { value: UNSPECIFIED_TIMEZONE, label: 'Not known' },
+  { value: 'America/New_York', label: 'New York' },
+  { value: 'America/Chicago', label: 'Chicago' },
+  { value: 'America/Denver', label: 'Denver' },
+  { value: 'America/Los_Angeles', label: 'Los Angeles' },
+  { value: 'Europe/London', label: 'London' },
+  { value: 'Europe/Berlin', label: 'Berlin' },
+  { value: 'Europe/Paris', label: 'Paris' },
+  { value: 'Africa/Cairo', label: 'Cairo' },
+  { value: 'Asia/Dubai', label: 'Dubai' },
+  { value: 'Asia/Singapore', label: 'Singapore' },
+  { value: 'Asia/Tokyo', label: 'Tokyo' },
+  { value: 'Australia/Sydney', label: 'Sydney' },
 ] as const;
 
 const MAX_CACHED_ZONES = 512;
@@ -114,6 +114,17 @@ export function localWallTimeToUtcIso(wallTimeLocal: string, timeZone: string): 
   const second = Number(match[6] ?? 0);
 
   const wallUtcGuess = Date.UTC(year, month - 1, day, hour, minute, second);
+  // Date.UTC turns 31 February into 3 March. A date that does not exist is a typing mistake.
+  const check = new Date(wallUtcGuess);
+  if (
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
 
   if (timeZone === 'UTC' || timeZone === UNSPECIFIED_TIMEZONE || !isValidIanaTimeZone(timeZone)) {
     return new Date(wallUtcGuess).toISOString();
@@ -171,7 +182,7 @@ export function formatTemporalDisplay(
     hourCycle: 'h23',
   }).format(date);
 
-  const tzSuffix = timeZone === UNSPECIFIED_TIMEZONE ? ' (TZ Unspecified)' : ` ${safeTz}`;
+  const tzSuffix = timeZone === UNSPECIFIED_TIMEZONE ? ' (time zone not known)' : ` ${safeTz}`;
   return `${formatted.replace(',', '')}${tzSuffix}`;
 }
 

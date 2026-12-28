@@ -17,6 +17,7 @@ import {
   tags,
   type ObscuraDatabase,
 } from '@obscura/database';
+import { RELATION_LABELS } from '@obscura/shared';
 import type {
   EntityType,
   EpistemicLabel,
@@ -170,20 +171,11 @@ export class SearchService {
     const index = existing ? existing.index : new InvertedSearchIndex<IndexedRecordMeta>();
     const activeDocIds = new Set<string>();
 
-    const invPage = await this.investigationService.list(userId, {
-      status: 'all',
-      category: 'all',
-      priority: 'all',
-      sortBy: 'updatedAt',
-      sortOrder: 'desc',
-      page: 1,
-      pageSize: 100,
-    });
-
+    const owned = await this.investigationService.listAll(userId);
     const investigationsById = new Map<string, InvestigationSummary>(
-      invPage.items.map((inv) => [inv.id, inv]),
+      owned.map((inv) => [inv.id, inv]),
     );
-    const invIds = invPage.items.map((inv) => inv.id);
+    const invIds = owned.map((inv) => inv.id);
 
     if (invIds.length === 0) {
       index.clear();
@@ -255,7 +247,7 @@ export class SearchService {
     index.clear();
 
     // 1. Investigations
-    for (const inv of invPage.items) {
+    for (const inv of owned) {
       const docId = `investigation:${inv.id}`;
       activeDocIds.add(docId);
       index.upsertDocument({
@@ -375,7 +367,7 @@ export class SearchService {
       const invTitle = investigationsById.get(rel.investigationId)?.title ?? 'Investigation';
       const srcName = entityNameById.get(rel.sourceEntityId) ?? 'Unknown';
       const tgtName = entityNameById.get(rel.targetEntityId) ?? 'Unknown';
-      const title = `${srcName} ${rel.relationshipType} ${tgtName}`;
+      const title = `${srcName} ${RELATION_LABELS[rel.relationshipType as RelationshipType]} ${tgtName}`;
       const docId = `relationship:${rel.id}`;
       activeDocIds.add(docId);
       index.upsertDocument({

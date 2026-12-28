@@ -180,4 +180,31 @@ describe('@obscura/core timeline-engine', () => {
     expect(reconstructTimeline(events, { entityId: 'ent-a' }).anchored).toHaveLength(1);
     expect(reconstructTimeline(events, { evidenceId: 'ev-2' }).anchored[0]?.event.id).toBe('e2');
   });
+
+  it('does not report a gap while a longer event is still going on', () => {
+    const result = reconstructTimeline(
+      [
+        makeEvent({
+          id: 'voyage',
+          title: 'Voyage',
+          startTimestamp: '2026-11-01T00:00:00.000Z',
+          endTimestamp: '2026-11-20T00:00:00.000Z',
+        }),
+        makeEvent({ id: 'call', title: 'Call', startTimestamp: '2026-11-02T00:00:00.000Z' }),
+        makeEvent({ id: 'arrival', title: 'Arrival', startTimestamp: '2026-11-19T00:00:00.000Z' }),
+        makeEvent({ id: 'later', title: 'Later', startTimestamp: '2026-12-20T00:00:00.000Z' }),
+      ],
+      { gapThresholdMs: 3 * 24 * 3600 * 1000 },
+    );
+    expect(result.gaps.map((g) => [g.beforeEventId, g.afterEventId])).toEqual([
+      ['voyage', 'later'],
+    ]);
+  });
+
+  it('refuses dates and times that do not exist instead of moving them', () => {
+    expect(localWallTimeToUtcIso('2026-02-31', 'UTC')).toBeNull();
+    expect(localWallTimeToUtcIso('2026-13-01', 'UTC')).toBeNull();
+    expect(localWallTimeToUtcIso('2026-12-18 24:30', 'UTC')).toBeNull();
+    expect(localWallTimeToUtcIso('2028-02-29', 'UTC')).toBe('2028-02-29T00:00:00.000Z');
+  });
 });

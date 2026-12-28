@@ -1,5 +1,8 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Button } from '@obscura/ui';
+import { ObscuraMark } from './components/Brand.js';
+import { LoadingLine } from './components/CaseSection.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { AppShell } from './layouts/AppShell.js';
 import { useAuthStore } from './stores/auth-store.js';
@@ -13,8 +16,8 @@ const AnalysisPage = lazy(() =>
 const AuthPage = lazy(() =>
   import('./pages/AuthPage.js').then((m) => ({ default: m.AuthPage })),
 );
-const CommandCenterPage = lazy(() =>
-  import('./pages/CommandCenterPage.js').then((m) => ({ default: m.CommandCenterPage })),
+const HomePage = lazy(() =>
+  import('./pages/HomePage.js').then((m) => ({ default: m.HomePage })),
 );
 const EntityExplorerPage = lazy(() =>
   import('./pages/EntityExplorerPage.js').then((m) => ({ default: m.EntityExplorerPage })),
@@ -49,16 +52,36 @@ const TimelinePage = lazy(() =>
   import('./pages/TimelinePage.js').then((m) => ({ default: m.TimelinePage })),
 );
 
-function RouteLoadingFallback() {
+/** The server could not be asked who is signed in. That is not a reason to show a sign-in form. */
+function ServerUnreachable() {
+  const hydrate = useAuthStore((s) => s.hydrate);
+  const [trying, setTrying] = useState(false);
+
+  // The page is often up a few seconds before the server. Nobody should have to press a button then.
+  useEffect(() => {
+    const timer = window.setInterval(() => void hydrate(), 3000);
+    return () => window.clearInterval(timer);
+  }, [hydrate]);
+
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex min-h-[320px] items-center justify-center"
-    >
-      <div className="text-center space-y-2">
-        <div className="mx-auto h-5 w-5 rounded-full border-2 border-[#5B8DEF] border-t-transparent animate-spin" />
-        <p className="font-mono text-[11px] text-[#738096]">Loading workspace module…</p>
+    <div className="flex min-h-dvh items-center justify-center bg-ground p-6 text-ink">
+      <div role="alert" className="w-full max-w-md">
+        <ObscuraMark className="h-10 w-10 text-accent" />
+        <h1 className="mt-5 text-xl font-bold">Obscura’s server is not answering</h1>
+        <p className="mt-2 text-sm text-soft">
+          It may still be starting. This page keeps trying and opens by itself once the server answers.
+        </p>
+        <Button
+          variant="primary"
+          className="mt-5"
+          loading={trying}
+          onClick={() => {
+            setTrying(true);
+            void hydrate().finally(() => setTrying(false));
+          }}
+        >
+          Try now
+        </Button>
       </div>
     </div>
   );
@@ -67,24 +90,21 @@ function RouteLoadingFallback() {
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status);
 
+  if (status === 'unreachable') return <ServerUnreachable />;
   if (status === 'loading') {
     return (
-      <div className="min-h-screen bg-[#090B0E] flex items-center justify-center">
-        <div className="text-center space-y-2" role="status" aria-live="polite">
-          <div className="mx-auto h-6 w-6 rounded-full border-2 border-[#5B8DEF] border-t-transparent animate-spin" />
-          <p className="font-mono text-xs text-[#738096]">Verifying investigator session…</p>
-        </div>
+      <div className="flex min-h-dvh items-center justify-center bg-ground">
+        <LoadingLine>Opening Obscura</LoadingLine>
       </div>
     );
   }
-
   if (status === 'unauthenticated') {
     return <Navigate to="/auth" replace />;
   }
 
   return (
     <AppShell>
-      <Suspense fallback={<RouteLoadingFallback />}>{children}</Suspense>
+      <Suspense fallback={<LoadingLine>Loading</LoadingLine>}>{children}</Suspense>
     </AppShell>
   );
 }
@@ -99,8 +119,10 @@ export function AppRoutes() {
         element={
           status === 'authenticated' ? (
             <Navigate to="/" replace />
+          ) : status === 'unreachable' ? (
+            <ServerUnreachable />
           ) : (
-            <Suspense fallback={<RouteLoadingFallback />}>
+            <Suspense fallback={<LoadingLine>Loading</LoadingLine>}>
               <AuthPage />
             </Suspense>
           )
@@ -110,7 +132,7 @@ export function AppRoutes() {
         path="/"
         element={
           <ProtectedRoute>
-            <CommandCenterPage />
+            <HomePage />
           </ProtectedRoute>
         }
       />

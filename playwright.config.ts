@@ -35,6 +35,9 @@ function detectCachedChromium(): string | undefined {
 
 const cachedChromium = detectCachedChromium();
 
+// The tests create accounts and cases, so the app they start keeps its data in a throwaway folder.
+const testData = path.join(os.tmpdir(), `obscura-e2e-${process.pid}`);
+
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: false,
@@ -53,8 +56,13 @@ export default defineConfig({
   },
   webServer: {
     command: 'pnpm dev',
-    url: 'http://127.0.0.1:5173',
+    // Through the page's own address, so both the page and the server behind it are ready.
+    url: 'http://127.0.0.1:5173/api/v1/health',
     reuseExistingServer: true,
     timeout: 45_000,
+    env: {
+      DATABASE_URL: `pglite://${path.join(testData, 'db').replaceAll('\\', '/')}`,
+      STORAGE_ROOT: path.join(testData, 'uploads'),
+    },
   },
 });

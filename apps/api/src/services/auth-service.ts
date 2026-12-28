@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sessions, users, type ObscuraDatabase } from '@obscura/database';
+import { and, desc, eq, isNull, lt, ne, sessions, users, type ObscuraDatabase } from '@obscura/database';
 import type {
   AuthSessionPayload,
   ChangePasswordInput,
@@ -8,6 +8,7 @@ import type {
   UserRole,
 } from '@obscura/shared';
 import {
+  BadRequestError,
   ConflictError,
   NotFoundError,
   UnauthorizedError,
@@ -52,7 +53,18 @@ function toPublicUser(row: typeof users.$inferSelect): UserPublic {
   };
 }
 
+/** Postgres reports a broken unique index as 23505; Drizzle may wrap the driver's error. */
+function isUniqueViolation(error: unknown): boolean {
+  for (let e = error as { code?: string; cause?: unknown } | undefined; e; e = e.cause as typeof e) {
+    if (e.code === '23505') return true;
+  }
+  return false;
+}
+
 export class AuthService {
+  /** Checked when an address is unknown, so that answer takes as long as a wrong password. */
+  private readonly decoyHash = hashPassword(generateOpaqueToken(16));
+
   constructor(
     private readonly database: ObscuraDatabase,
     private readonly auditService: AuditService,
@@ -81,7 +93,7 @@ export class AuthService {
     const csrfToken = generateOpaqueToken(32);
     const expiresAt = new Date(Date.now() + this.sessionTtlHours * 3600 * 1000);
 
-    const createdUser = await db.transaction(async (tx) => {
+    const createUser = db.transaction(async (tx) => {
       const [user] = await tx
         .insert(users)
         .values({
@@ -119,6 +131,13 @@ export class AuthService {
 
       return user!;
     });
+    const createdUser = await createUser.catch((error: unknown) => {
+      // Someone registered the same address between the check above and this insert.
+      if (isUniqueViolation(error)) {
+        throw new ConflictError('An account with this email address already exists.');
+      }
+      throw error;
+    });
 
     return {
       rawToken,
@@ -142,13 +161,19 @@ export class AuthService {
       .where(eq(users.email, input.email))
       .limit(1);
 
+    const valid = await verifyPassword(input.password, user?.passwordHash ?? (await this.decoyHash));
     if (!user) {
-      throw new UnauthorizedError('Invalid email or password.');
+      throw new UnauthorizedError('The email or password is not right.');
     }
-
-    const valid = await verifyPassword(input.password, user.passwordHash);
     if (!valid) {
-      throw new UnauthorizedError('Invalid email or password.');
+      await this.auditService.record({
+        actorId: user.id,
+        actionType: 'auth.login_failed',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: { ipAddress: meta.ipAddress ?? null },
+      });
+      throw new UnauthorizedError('The email or password is not right.');
     }
 
     const rawToken = generateOpaqueToken(32);
@@ -157,6 +182,10 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + this.sessionTtlHours * 3600 * 1000);
 
     await db.transaction(async (tx) => {
+      await tx
+        .delete(sessions)
+        .where(and(eq(sessions.userId, user.id), lt(sessions.expiresAt, new Date())));
+
       await tx.insert(sessions).values({
         userId: user.id,
         tokenHash,
@@ -274,20 +303,31 @@ export class AuthService {
       .returning({ id: sessions.id });
 
     if (updated.length === 0) {
-      throw new NotFoundError('Session not found or already revoked.');
+      throw new NotFoundError('That device is already signed out.');
     }
+
+    await this.auditService.record({
+      actorId: userId,
+      actionType: 'auth.session_revoked',
+      targetType: 'session',
+      targetId: targetSessionId,
+    });
   }
 
-  async changePassword(userId: string, input: ChangePasswordInput): Promise<void> {
+  async changePassword(
+    userId: string,
+    currentSessionId: string,
+    input: ChangePasswordInput,
+  ): Promise<void> {
     const db = this.database.db;
     const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!user) {
-      throw new NotFoundError('User account not found.');
+      throw new NotFoundError('This account no longer exists.');
     }
 
     const matches = await verifyPassword(input.currentPassword, user.passwordHash);
     if (!matches) {
-      throw new UnauthorizedError('Current password is incorrect.');
+      throw new BadRequestError('That is not your current password.');
     }
 
     const nextHash = await hashPassword(input.newPassword);
@@ -296,6 +336,18 @@ export class AuthService {
         .update(users)
         .set({ passwordHash: nextHash, updatedAt: new Date() })
         .where(eq(users.id, userId));
+
+      // Whoever knew the old password must not stay signed in elsewhere.
+      await tx
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(sessions.userId, userId),
+            ne(sessions.id, currentSessionId),
+            isNull(sessions.revokedAt),
+          ),
+        );
 
       await this.auditService.record(
         {

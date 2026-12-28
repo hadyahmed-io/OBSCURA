@@ -61,9 +61,9 @@ export class HypothesisService {
       .where(eq(investigations.id, investigationId))
       .limit(1);
 
-    if (!row) throw new NotFoundError('Investigation not found.');
+    if (!row) throw new NotFoundError('This case does not exist, or was deleted.');
     if (row.ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
     return { id: row.id, title: row.title, ownerName: row.ownerName };
   }
@@ -85,7 +85,7 @@ export class HypothesisService {
           and(eq(entities.investigationId, investigationId), inArray(entities.id, uniqueEntityIds)),
         );
       if (rows.length !== uniqueEntityIds.length) {
-        throw new BadRequestError('All related entity IDs must belong to this investigation.');
+        throw new BadRequestError('Some of these people or things are not in this case.');
       }
     }
 
@@ -95,7 +95,7 @@ export class HypothesisService {
         .from(events)
         .where(and(eq(events.investigationId, investigationId), inArray(events.id, uniqueEventIds)));
       if (rows.length !== uniqueEventIds.length) {
-        throw new BadRequestError('All related event IDs must belong to this investigation.');
+        throw new BadRequestError('Some of these events are not in this case.');
       }
     }
 
@@ -203,8 +203,8 @@ export class HypothesisService {
     );
 
     return rows.map(({ hyp, investigationTitle, createdByName }) => {
-      const entIds = hyp.relatedEntityIds ?? [];
-      const evtIds = hyp.relatedEventIds ?? [];
+      const entIds = (hyp.relatedEntityIds ?? []).filter((id) => entMap.has(id));
+      const evtIds = (hyp.relatedEventIds ?? []).filter((id) => evtMap.has(id));
       return {
         id: hyp.id,
         investigationId: hyp.investigationId,
@@ -382,7 +382,7 @@ export class HypothesisService {
       )
       .limit(1);
 
-    if (!row) throw new NotFoundError('Hypothesis not found.');
+    if (!row) throw new NotFoundError('This theory no longer exists.');
 
     const [hydrated] = await this.hydrateHypotheses([
       {
@@ -677,7 +677,7 @@ export class HypothesisService {
       .limit(1);
 
     if (!evRow) {
-      throw new BadRequestError('Evidence item does not belong to this investigation.');
+      throw new BadRequestError('This evidence is not in this case.');
     }
 
     const existingLink = current.evidenceLinks.find((l) => l.evidenceId === input.evidenceId);
@@ -800,7 +800,7 @@ export class HypothesisService {
     const current = await this.getById(userId, investigationId, hypothesisId);
     const existingLink = current.evidenceLinks.find((l) => l.evidenceId === evidenceId);
     if (!existingLink) {
-      throw new NotFoundError('Evidence link not found on this hypothesis.');
+      throw new NotFoundError('This evidence is not linked to the theory.');
     }
 
     const remainingLinks = current.evidenceLinks.filter((l) => l.evidenceId !== evidenceId);

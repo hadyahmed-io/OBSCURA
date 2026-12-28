@@ -7,6 +7,7 @@ import {
 } from '@obscura/core';
 import {
   analysisRules,
+  and,
   desc,
   entities,
   entityTags,
@@ -21,9 +22,13 @@ import {
   hypotheses,
   hypothesisEvidence,
   inArray,
+  inconsistencies,
   investigationNotes,
   investigations,
   investigationTags,
+  isNull,
+  ne,
+  or,
   relationships,
   tags,
   users,
@@ -34,6 +39,7 @@ import {
   deterministicTagColor,
   normalizeTagName,
   sanitizeFilename,
+  type AffectedRecordRef,
   type AssessmentStatus,
   type ConfidenceLevel,
   type CustomRuleConfig,
@@ -46,6 +52,7 @@ import {
   type HypothesisEvidenceStance,
   type HypothesisStatus,
   type InconsistencySeverity,
+  type InconsistencyStatus,
   type InvestigationBackupArchive,
   type InvestigationCategory,
   type InvestigationDetail,
@@ -81,6 +88,29 @@ function canonicalJsonStringify(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonStringify(obj[k])}`).join(',')}}`;
 }
 
+type ConflictRow = typeof inconsistencies.$inferSelect;
+
+/**
+ * What a conflict is about, without ids, because every record gets a new id when it is restored.
+ */
+function conflictIdentity(row: Pick<ConflictRow, 'ruleId' | 'ruleName' | 'affectedRecords'>) {
+  return {
+    rule: row.ruleId.startsWith('custom.') ? `custom:${row.ruleName}` : row.ruleId,
+    records: (row.affectedRecords as unknown as AffectedRecordRef[]).map(
+      ({ recordType, label }) => ({ recordType, label }),
+    ),
+  };
+}
+
+const identityKey = ({
+  rule,
+  records,
+}: {
+  rule: string;
+  records: Array<{ recordType: string; label: string }>;
+}) =>
+  JSON.stringify([rule, records.map((r) => `${r.recordType}:${r.label}`).sort()]);
+
 function computeBackupChecksum(payload: unknown): string {
   return crypto.createHash('sha256').update(canonicalJsonStringify(payload)).digest('hex');
 }
@@ -102,7 +132,7 @@ export class ReportService {
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
-    if (!row) throw new NotFoundError('User account not found.');
+    if (!row) throw new NotFoundError('This account no longer exists.');
     return row;
   }
 
@@ -112,9 +142,9 @@ export class ReportService {
       .from(investigations)
       .where(eq(investigations.id, investigationId))
       .limit(1);
-    if (!row) throw new NotFoundError('Investigation not found.');
+    if (!row) throw new NotFoundError('This case does not exist, or was deleted.');
     if (row.ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
     return row;
   }
@@ -255,12 +285,9 @@ export class ReportService {
       format: 'pdf',
     });
     const bytes = renderReportToPdf(report, sections);
-    const safeBase = sanitizeFilename(
-      report.summary.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 60) || 'report',
-    );
     return {
       bytes,
-      filename: `obscura-report-${safeBase}.pdf`,
+      filename: sanitizeFilename(`${report.summary.title.slice(0, 80)} - report.pdf`),
       report,
     };
   }
@@ -282,6 +309,7 @@ export class ReportService {
       ruleRows,
       hypRows,
       hypLinkRows,
+      reviewRows,
     ] = await Promise.all([
       this.investigationService.getById(userId, investigationId),
       db.select().from(evidence).where(eq(evidence.investigationId, investigationId)),
@@ -332,6 +360,15 @@ export class ReportService {
         .from(hypothesisEvidence)
         .innerJoin(hypotheses, eq(hypothesisEvidence.hypothesisId, hypotheses.id))
         .where(eq(hypotheses.investigationId, investigationId)),
+      db
+        .select()
+        .from(inconsistencies)
+        .where(
+          and(
+            eq(inconsistencies.investigationId, investigationId),
+            or(ne(inconsistencies.status, 'unresolved'), ne(inconsistencies.reviewNotes, '')),
+          ),
+        ),
     ]);
 
     const extByEv = new Map<string, typeof extRows>();
@@ -473,6 +510,13 @@ export class ReportService {
           notes: l.notes,
         })),
       })),
+      reviews: reviewRows.map((r) => ({
+        ...conflictIdentity(r),
+        status: r.status as InconsistencyStatus,
+        reviewNotes: r.reviewNotes,
+        evidenceLegacyIds: r.supportingEvidenceIds ?? [],
+        reviewedAt: r.reviewedAt ? r.reviewedAt.toISOString() : null,
+      })),
     };
 
     const checksumSha256 = computeBackupChecksum(payload);
@@ -514,7 +558,7 @@ export class ReportService {
     const providedBuf = Buffer.from(archive.checksumSha256.toLowerCase(), 'hex');
     if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
       throw new BadRequestError(
-        'Backup archive integrity check failed: SHA-256 checksum does not match payload.',
+        'This backup was changed or damaged after it was made, so nothing was restored.',
       );
     }
 
@@ -524,6 +568,7 @@ export class ReportService {
       ? payload.investigation.title
       : `${payload.investigation.title} (Restored)`.slice(0, 160);
 
+    const evIdMap = new Map<string, string>();
     const restoredInvId = await this.database.db.transaction(async (tx) => {
       const [inv] = await tx
         .insert(investigations)
@@ -549,6 +594,19 @@ export class ReportService {
         const cacheKey = `${scoped ? invId : 'global'}:${norm}`;
         const cached = tagCache.get(cacheKey);
         if (cached) return cached;
+        if (!scoped) {
+          const [existing] = await tx
+            .select({ id: tags.id })
+            .from(tags)
+            .where(
+              and(eq(tags.ownerId, userId), isNull(tags.investigationId), eq(tags.normalizedName, norm)),
+            )
+            .limit(1);
+          if (existing) {
+            tagCache.set(cacheKey, existing.id);
+            return existing.id;
+          }
+        }
         const [inserted] = await tx
           .insert(tags)
           .values({
@@ -584,7 +642,6 @@ export class ReportService {
       }
 
       // Restore evidence with fresh UUID mapping
-      const evIdMap = new Map<string, string>();
       for (const ev of payload.evidence) {
         const [insEv] = await tx
           .insert(evidence)
@@ -616,7 +673,7 @@ export class ReportService {
           storageKey: null,
           fileSize: ev.fileSize,
           mimeType: ev.mimeType,
-          changeReason: 'Restored from verified OBSCURA backup archive',
+          changeReason: 'Restored from a backup',
           createdBy: userId,
         });
 
@@ -796,7 +853,7 @@ export class ReportService {
           afterState: { title: hyp.title, status: hyp.status },
           actorId: userId,
           actorName: user.displayName,
-          explicitSummary: 'Restored from verified OBSCURA backup archive',
+          explicitSummary: 'Restored from a backup',
           snapshot: {
             title: hyp.title,
             status: hyp.status,
@@ -866,10 +923,48 @@ export class ReportService {
       return invId;
     });
 
-    if (payload.entities.length > 0 || payload.events.length > 0) {
-      await this.analysisService.runAnalysis(userId, restoredInvId).catch(() => {});
+    // The case itself is safely back by now. If this check fails it can be run again by hand.
+    try {
+      await this.analysisService.runAnalysis(userId, restoredInvId);
+      await this.restoreReviews(userId, restoredInvId, payload.reviews, evIdMap);
+    } catch (err) {
+      console.error('Checking a restored case for conflicts failed', err);
     }
 
     return this.investigationService.getById(userId, restoredInvId);
+  }
+
+  private async restoreReviews(
+    userId: string,
+    investigationId: string,
+    reviews: RestoreBackupInput['payload']['reviews'],
+    evIdMap: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    if (reviews.length === 0) return;
+    const db = this.database.db;
+    const found = await db
+      .select()
+      .from(inconsistencies)
+      .where(eq(inconsistencies.investigationId, investigationId));
+    for (const review of reviews) {
+      const key = identityKey(review);
+      const matches = found.filter((row) => identityKey(conflictIdentity(row)) === key);
+      const sameReviews = reviews.filter((other) => identityKey(other) === key);
+      // Records with equal names can make two conflicts look alike. Rather no decision than a
+      // decision on the wrong one.
+      if (matches.length !== 1 || sameReviews.length !== 1) continue;
+      await db
+        .update(inconsistencies)
+        .set({
+          status: review.status,
+          reviewNotes: review.reviewNotes,
+          supportingEvidenceIds: review.evidenceLegacyIds
+            .map((id) => evIdMap.get(id))
+            .filter((id): id is string => Boolean(id)),
+          reviewedBy: userId,
+          reviewedAt: review.reviewedAt ? new Date(review.reviewedAt) : new Date(),
+        })
+        .where(eq(inconsistencies.id, matches[0]!.id));
+    }
   }
 }

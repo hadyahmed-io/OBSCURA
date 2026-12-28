@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '../lib/cn.js';
+import { CheckIcon } from './icons.js';
 
 export interface PopoverSurfaceProps {
   open: boolean;
@@ -15,10 +16,7 @@ export interface PopoverSurfaceProps {
   className?: string;
 }
 
-/**
- * Portal-rendered Obsidian Noir floating menu surface.
- * Automatically avoids viewport clipping and ignores parent overflow/stacking contexts.
- */
+/** A floating panel attached to a button. It stays inside the window. */
 export function PopoverSurface({
   open,
   anchorEl,
@@ -82,7 +80,9 @@ export function PopoverSurface({
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Close only this panel, not the dialog it may be sitting in.
         e.preventDefault();
+        e.stopPropagation();
         onClose();
         anchorEl?.focus();
       }
@@ -90,12 +90,12 @@ export function PopoverSurface({
     const handleViewport = () => recompute();
 
     document.addEventListener('mousedown', handleOutside);
-    window.addEventListener('keydown', handleEsc);
+    window.addEventListener('keydown', handleEsc, true);
     window.addEventListener('resize', handleViewport);
     window.addEventListener('scroll', handleViewport, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      window.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('keydown', handleEsc, true);
       window.removeEventListener('resize', handleViewport);
       window.removeEventListener('scroll', handleViewport, true);
     };
@@ -116,7 +116,7 @@ export function PopoverSurface({
         zIndex: 95,
       }}
       className={cn(
-        'obscura-menu-animate obscura-menu-scroll overflow-y-auto rounded-[9px] border border-[#2D3546] bg-[#141924] p-1.5 shadow-[0_20px_52px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.05)]',
+        'animate-pop overflow-y-auto rounded-lg border border-edge bg-surface p-1 text-ink shadow-pop',
         widthClass,
         className,
       )}
@@ -148,7 +148,7 @@ export interface ContextMenuProps {
 }
 
 /**
- * Obsidian Noir portal right-click context menu with viewport clamping and keyboard support.
+ * Right-click menu. Opens at the pointer, stays inside the window, and works with arrow keys.
  */
 export function ContextMenu({ open, x, y, title, items, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -178,8 +178,19 @@ export function ContextMenu({ open, x, y, title, items, onClose }: ContextMenuPr
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+        return;
       }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const entries = Array.from(
+        menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [],
+      );
+      const at = entries.indexOf(document.activeElement as HTMLElement);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      entries[(at + step + entries.length) % entries.length]?.focus();
     };
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
     document.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleKey);
     window.addEventListener('scroll', onClose, true);
@@ -189,6 +200,7 @@ export function ContextMenu({ open, x, y, title, items, onClose }: ContextMenuPr
       window.removeEventListener('keydown', handleKey);
       window.removeEventListener('scroll', onClose, true);
       window.removeEventListener('resize', onClose);
+      if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
     };
   }, [open, onClose]);
 
@@ -205,48 +217,42 @@ export function ContextMenu({ open, x, y, title, items, onClose }: ContextMenuPr
         top: pos.top,
         zIndex: 98,
       }}
-      className="obscura-menu-animate min-w-[212px] max-w-[268px] rounded-[9px] border border-[#2D3546] bg-[#141924] p-1.5 shadow-[0_22px_54px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.05)]"
+      className="animate-pop max-w-72 min-w-52 rounded-lg border border-edge bg-surface p-1 text-ink shadow-pop"
     >
       {title && (
-        <div className="px-2.5 py-1.5 mb-1 border-b border-[#222938]">
-          <p dir="auto" className="truncate font-mono text-[10px] uppercase tracking-wider text-[#848C9C]">
-            {title}
-          </p>
-        </div>
+        <p
+          dir="auto"
+          className="mb-1 truncate border-b border-line px-2.5 py-1.5 text-xs font-semibold"
+        >
+          {title}
+        </p>
       )}
-      <div className="space-y-0.5">
-        {items.map((item) => (
-          <div key={item.id}>
-            {item.dividerBefore && <div className="my-1 border-t border-[#222938]" />}
-            <button
-              type="button"
-              role="menuitem"
-              disabled={item.disabled}
-              onClick={() => {
-                if (item.disabled) return;
-                onClose();
-                item.onSelect();
-              }}
-              className={cn(
-                'flex w-full items-center justify-between gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
-                item.tone === 'danger'
-                  ? 'text-[#F2939F] hover:bg-[#2A131A]'
-                  : 'text-[#C2C9D6] hover:bg-[#1F2C43] hover:text-[#F1F4FA]',
-              )}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                {item.icon && <span className="shrink-0 opacity-85">{item.icon}</span>}
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.shortcut && (
-                <span className="font-mono text-[10px] text-[#767F92] shrink-0">
-                  {item.shortcut}
-                </span>
-              )}
-            </button>
-          </div>
-        ))}
-      </div>
+      {items.map((item) => (
+        <div key={item.id}>
+          {item.dividerBefore && <div className="my-1 border-t border-line" />}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={item.disabled}
+            onClick={() => {
+              onClose();
+              item.onSelect();
+            }}
+            className={cn(
+              'flex min-h-9 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+              item.tone === 'danger' ? 'text-bad hover:bg-bad-wash' : 'hover:bg-accent-wash',
+            )}
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              {item.icon && <span className="shrink-0">{item.icon}</span>}
+              <span className="truncate">{item.label}</span>
+            </span>
+            {item.shortcut && (
+              <span className="shrink-0 text-2xs text-faint">{item.shortcut}</span>
+            )}
+          </button>
+        </div>
+      ))}
     </div>,
     document.body,
   );
@@ -261,9 +267,6 @@ export interface CheckboxProps {
   id?: string;
 }
 
-/**
- * Custom Obsidian Noir checkbox control replacing generic browser checkboxes.
- */
 export function Checkbox({
   checked,
   onChange,
@@ -276,42 +279,21 @@ export function Checkbox({
     <label
       htmlFor={id}
       className={cn(
-        'inline-flex items-center gap-2.5 select-none cursor-pointer',
-        disabled && 'opacity-50 cursor-not-allowed',
+        'inline-flex min-h-8 items-center gap-2.5 select-none',
+        disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
         className,
       )}
     >
-      <span className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center">
+      <span className="relative inline-flex h-4.5 w-4.5 shrink-0">
         <input
           id={id}
           type="checkbox"
           checked={checked}
           disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
-          className="peer sr-only"
+          className="peer absolute inset-0 m-0 cursor-[inherit] appearance-none rounded-sm border border-edge bg-surface transition-colors checked:border-accent checked:bg-accent"
         />
-        <span
-          aria-hidden="true"
-          className={cn(
-            'flex h-4 w-4 items-center justify-center rounded-[4px] border transition-all duration-150',
-            'peer-focus-visible:ring-2 peer-focus-visible:ring-[#658DDB]/40 peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-[#090B10]',
-            checked
-              ? 'border-[#658DDB] bg-[#243B64] text-[#9BC0FA]'
-              : 'border-[#2E3546] bg-[#0B0E15] hover:border-[#465169]',
-          )}
-        >
-          {checked && (
-            <svg aria-hidden="true" viewBox="0 0 12 12" fill="none" className="h-3 w-3">
-              <path
-                d="M2.25 6.25L4.75 8.75L9.75 3.25"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          )}
-        </span>
+        <CheckIcon className="pointer-events-none absolute inset-0 m-auto hidden h-3.5 w-3.5 text-on-accent peer-checked:block" />
       </span>
       {label !== undefined && <span className="min-w-0 flex-1">{label}</span>}
     </label>

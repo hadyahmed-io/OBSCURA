@@ -15,11 +15,11 @@ import type {
 } from './types.js';
 
 const BALANCE_LABELS: Record<HypothesisEvidenceBalance, string> = {
-  untested: 'Untested (No Linked Evidence)',
-  corroborated_uncontested: 'Supported Without Contradictions',
-  contested: 'Contested (Both Supporting & Contradicting Evidence)',
-  challenged_only: 'Challenged Only (Contradicting Evidence Present)',
-  contextual_only: 'Contextual Evidence Only',
+  untested: 'No evidence yet',
+  corroborated_uncontested: 'Evidence for, none against',
+  contested: 'Evidence for and against',
+  challenged_only: 'Only evidence against',
+  contextual_only: 'Only background evidence',
 };
 
 const DIAGNOSTICITY_SORT_RANK: Record<EvidenceDiagnosticity, number> = {
@@ -67,7 +67,7 @@ export function evaluateHypothesisStructure(
       code: 'supported_without_evidence',
       severity: 'warning',
       message:
-        'Hypothesis status is marked "supported" while zero supporting evidence records are linked.',
+        'You marked this theory as backed, but no evidence for it is linked.',
     });
   }
 
@@ -75,7 +75,7 @@ export function evaluateHypothesisStructure(
     warnings.push({
       code: 'supported_with_contradictions',
       severity: 'warning',
-      message: `${contradictingCount} contradicting evidence record(s) remain linked while status is "supported". Confirm counter-evidence is explicitly addressed.`,
+      message: `You marked this theory as backed, but ${contradictingCount === 1 ? 'one item of evidence speaks' : `${contradictingCount} items of evidence speak`} against it. Say why in your view.`,
     });
   }
 
@@ -84,7 +84,7 @@ export function evaluateHypothesisStructure(
       code: 'contradictions_unaddressed',
       severity: 'warning',
       message:
-        'Contradicting evidence is linked, but the Investigator Assessment field is currently empty.',
+        'There is evidence against this theory, but you have not written what you make of it.',
     });
   }
 
@@ -92,7 +92,7 @@ export function evaluateHypothesisStructure(
     warnings.push({
       code: 'unverified_assumptions',
       severity: 'info',
-      message: `Relies on ${hypothesis.assumptions.length} explicit assumption(s); invalidating any key assumption weakens this explanation.`,
+      message: `It takes ${hypothesis.assumptions.length === 1 ? 'one thing' : `${hypothesis.assumptions.length} things`} for granted. If one turns out wrong, the theory weakens.`,
     });
   }
 
@@ -100,7 +100,7 @@ export function evaluateHypothesisStructure(
     warnings.push({
       code: 'open_questions',
       severity: 'info',
-      message: `${hypothesis.unresolvedQuestions.length} unresolved investigative question(s) remain open.`,
+      message: `${hypothesis.unresolvedQuestions.length === 1 ? 'One question is' : `${hypothesis.unresolvedQuestions.length} questions are`} still open.`,
     });
   }
 
@@ -109,7 +109,7 @@ export function evaluateHypothesisStructure(
       code: 'single_hypothesis_bias',
       severity: 'info',
       message:
-        'Only one active hypothesis exists in this case. Consider documenting at least one competing alternative explanation to guard against confirmation bias.',
+        'This is the only theory in the case. Add another explanation, so that you test it against something.',
     });
   }
 
@@ -118,7 +118,7 @@ export function evaluateHypothesisStructure(
       code: 'non_hypothesis_epistemic_label',
       severity: 'warning',
       message:
-        'Epistemic category is set to "verified". Confirm this statement is directly corroborated primary fact rather than an unverified inference.',
+        'It is marked as a verified fact. Make sure the evidence shows it directly.',
     });
   }
 
@@ -218,25 +218,25 @@ export function buildHypothesisComparisonMatrix(
       diagnosticity = 'single_hypothesis';
       diagnosticExplanation =
         hypotheses.length < 2
-          ? 'Add another competing hypothesis to evaluate diagnosticity across alternatives.'
-          : 'Currently evaluated against only one hypothesis; assess its stance against competing hypotheses.';
+          ? 'Add another theory to see whether this tells them apart.'
+          : 'Judged for one theory only. What does it say about the others?';
     } else if (supportingHypothesisIds.length > 0 && contradictingHypothesisIds.length > 0) {
       diagnosticity = 'diagnostic';
-      diagnosticExplanation = `High structural diagnosticity: supports ${supportingHypothesisIds.length} hypothesis(es) while contradicting ${contradictingHypothesisIds.length} competing alternative(s).`;
+      diagnosticExplanation = 'Speaks for one theory and against another, so it helps you choose.';
     } else if (
       supportingHypothesisIds.length === hypotheses.length &&
       contradictingHypothesisIds.length === 0
     ) {
       diagnosticity = 'shared_consistent';
       diagnosticExplanation =
-        'Consistent with all compared hypotheses; provides background context but does not differentiate between them.';
+        'Fits every theory, so it does not help you choose.';
     } else if (contradictingHypothesisIds.length === hypotheses.length) {
       diagnosticity = 'shared_contradicting';
       diagnosticExplanation =
-        'Contradicts all compared hypotheses; consider formulating a new alternative explanation or re-verifying source reliability.';
+        'Speaks against every theory. Check the source, or look for another explanation.';
     } else {
       diagnosticity = 'partial_coverage';
-      diagnosticExplanation = `Evaluated against ${linkedCount} of ${hypotheses.length} compared hypotheses without opposing stances yet.`;
+      diagnosticExplanation = `Judged for ${linkedCount} of ${hypotheses.length} theories so far.`;
     }
 
     rows.push({
@@ -274,7 +274,7 @@ export function buildHypothesisComparisonMatrix(
       sharedConsistentCount: rows.filter((r) => r.diagnosticity === 'shared_consistent').length,
       unmappedCaseEvidenceCount,
       epistemicNotice:
-        'Comparison reflects analyst-recorded evidence stances and structural diagnosticity only. OBSCURA does not compute artificial confidence percentages or declare truth.',
+        'This shows how you judged the evidence. Obscura does not work out how likely a theory is.',
     },
   };
 }
@@ -292,10 +292,10 @@ export function buildHypothesisRevisionEntry(
   const summary =
     params.explicitSummary?.trim() ||
     (params.beforeState === null
-      ? 'Initial hypothesis recorded'
+      ? 'First version'
       : changedFields.length > 0
         ? `Updated ${changedFields.join(', ')}`
-        : 'Hypothesis metadata updated');
+        : 'Saved again without changes');
 
   return {
     version,

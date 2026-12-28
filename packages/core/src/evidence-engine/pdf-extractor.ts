@@ -17,13 +17,13 @@ function bytesToLatin1(bytes: Uint8Array): string {
 }
 
 function unescapePdfLiteral(raw: string): string {
-  return raw
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\\(/g, '(')
-    .replace(/\\\)/g, ')')
-    .replace(/\\\\/g, '\\');
+  const named: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
+  // One pass, so the second half of an escaped backslash is never read as a new escape.
+  return raw.replace(/\\([0-7]{1,3}|\r?\n|[\s\S])/g, (_all, esc: string) => {
+    if (/^[0-7]/.test(esc)) return String.fromCharCode(parseInt(esc, 8) & 0xff);
+    if (esc.endsWith('\n')) return '';
+    return named[esc] ?? esc;
+  });
 }
 
 function extractTextOperators(streamText: string): string[] {
@@ -87,6 +87,7 @@ export const pdfExtractorProcessor: EvidenceProcessor = {
     }
 
     const extractedLines: string[] = [];
+    let extractedChars = 0;
     let streamsInspected = 0;
     let flateStreamsDecompressed = 0;
 
@@ -119,10 +120,13 @@ export const pdfExtractorProcessor: EvidenceProcessor = {
 
         if (decodedStreamText) {
           const ops = extractTextOperators(decodedStreamText);
-          extractedLines.push(...ops);
+          for (const line of ops) {
+            extractedLines.push(line);
+            extractedChars += line.length + 1;
+          }
         }
 
-        if (extractedLines.join('\n').length >= MAX_PDF_TEXT_CHARS) break;
+        if (extractedChars >= MAX_PDF_TEXT_CHARS) break;
       }
     }
 

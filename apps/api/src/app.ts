@@ -55,7 +55,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   const startedAtMs = Date.now();
 
   const app = Fastify({
-    bodyLimit: 25 * 1024 * 1024,
+    // Uploads are streamed and have their own limit. Only restoring a backup needs more than this.
+    bodyLimit: 5 * 1024 * 1024,
     logger:
       options.logger ??
       (config.NODE_ENV === 'development'
@@ -125,7 +126,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     analysisService,
     hypothesisService,
   );
-  const demoService = new DemoService(database, auditService, analysisService);
+  const demoService = new DemoService(database, auditService, analysisService, storage);
   const { attachSession, requireAuth } = createAuthHooks(authService, config.SESSION_COOKIE_NAME);
 
   app.decorateRequest('authSession', null);
@@ -136,7 +137,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     return {
       status: healthy ? 'ok' : 'degraded',
       service: 'obscura-api',
-      phase: 8,
       databaseDriver: database.driver,
       uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
       timestamp: new Date().toISOString(),
@@ -197,6 +197,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
       });
     }
 
+    // Errors Fastify raises itself for requests it cannot read. They are the caller's to fix,
+    // so they keep their own status instead of being reported as a server fault.
+    const status = fastifyErr.statusCode;
+    if (status !== undefined && status >= 400 && status < 500) {
+      const known: Record<number, { code: string; message: string }> = {
+        413: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `This is larger than the server accepts. Files can be up to ${Math.round(config.MAX_UPLOAD_BYTES / (1024 * 1024))} MB.`,
+        },
+        415: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'The server cannot read this kind of request.' },
+      };
+      return reply.status(status).send({
+        error: known[status] ?? { code: 'BAD_REQUEST', message: 'The request could not be read.' },
+      });
+    }
+
     request.log.error(error, 'Unhandled API error');
     return reply.status(500).send({
       error: {
@@ -205,6 +221,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
       },
     });
   });
+
+  app.setNotFoundHandler((_request, reply) =>
+    reply.status(404).send({
+      error: { code: 'NOT_FOUND', message: 'There is nothing at this address.' },
+    }),
+  );
 
   if (ownsDatabase) {
     app.addHook('onClose', async () => {

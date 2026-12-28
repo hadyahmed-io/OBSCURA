@@ -1,9 +1,16 @@
 import type {
-  EpistemicLabel,
+  InconsistencySeverity,
   InvestigationPriority,
   InvestigationStatus,
 } from '@obscura/shared';
 import type { BadgeTone } from '@obscura/ui';
+
+export {
+  ACTION_LABELS,
+  PRIORITY_LABELS,
+  SEVERITY_LABELS,
+  STATUS_LABELS,
+} from '@obscura/shared';
 
 export function statusTone(status: InvestigationStatus): BadgeTone {
   switch (status) {
@@ -33,34 +40,34 @@ export function priorityTone(priority: InvestigationPriority): BadgeTone {
   }
 }
 
-export function epistemicTone(label: EpistemicLabel): BadgeTone {
-  switch (label) {
-    case 'verified':
-      return 'success';
-    case 'source_reported':
-      return 'info';
-    case 'observation':
-      return 'neutral';
-    case 'assumption':
-      return 'warning';
-    case 'inference':
-      return 'violet';
-    case 'hypothesis':
-      return 'violet';
-  }
-}
-
 export function formatRelativeTime(iso: string): string {
   const date = new Date(iso);
   const diffSec = Math.round((Date.now() - date.getTime()) / 1000);
   if (diffSec < 60) return 'just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}d ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} min ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} h ago`;
+  if (diffSec < 86400 * 7) {
+    const days = Math.floor(diffSec / 86400);
+    return days === 1 ? 'yesterday' : `${days} days ago`;
+  }
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function formatUtcTimestamp(iso: string): string {
   const date = new Date(iso);
   return date.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+}
+
+/** A moment in the reader's own time zone, for things that happened inside Obscura. */
+export function formatLocalTimestamp(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
+export function severityTone(severity: InconsistencySeverity): BadgeTone {
+  if (severity === 'critical' || severity === 'high') return 'danger';
+  return severity === 'medium' ? 'warning' : 'neutral';
 }

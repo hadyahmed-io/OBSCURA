@@ -346,4 +346,36 @@ describe('@obscura/core contradiction-engine', () => {
       'custom.r4',
     ]);
   });
+
+  it('compares whole words, so two texts that both say "unsealed" do not contradict each other', () => {
+    const note = (id: string, content: string) => ({
+      id,
+      title: `Note ${id}`,
+      content,
+      epistemicLabel: 'observation' as const,
+    });
+    const run = (first: string, second: string) =>
+      runContradictionAnalysis({
+        entities: [],
+        relationships: [],
+        events: [],
+        evidence: [],
+        notes: [note('a', first), note('b', second)],
+        customRules: [
+          {
+            id: 'seal',
+            name: 'Seal',
+            description: 'Seal state',
+            ruleKind: 'keyword_cooccurrence_conflict',
+            severity: 'high',
+            enabled: true,
+            config: { termA: 'sealed', termB: 'unsealed' },
+            falsePositiveGuidance: '',
+          },
+        ],
+      } as ContradictionAnalysisInput).findings.length;
+
+    expect(run('The box was unsealed.', 'It arrived unsealed!')).toBe(0);
+    expect(run('The box was sealed.', 'It arrived "unsealed".')).toBe(1);
+  });
 });

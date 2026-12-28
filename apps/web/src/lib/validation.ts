@@ -5,7 +5,7 @@ export type FieldErrorMap = Record<string, string>;
 interface ZodSafeParseFailure {
   success: false;
   error: {
-    issues: Array<{ path: Array<string | number>; message: string }>;
+    issues: Array<{ path: PropertyKey[]; message: string }>;
   };
 }
 

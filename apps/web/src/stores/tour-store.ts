@@ -3,7 +3,6 @@ import { create } from 'zustand';
 export interface GuidedTourStep {
   readonly index: number;
   readonly title: string;
-  readonly objective: string;
   readonly instructions: string;
   readonly buildRoute: (demoInvestigationId: string) => string;
 }
@@ -11,66 +10,58 @@ export interface GuidedTourStep {
 export const GUIDED_TOUR_STEPS: readonly GuidedTourStep[] = [
   {
     index: 0,
-    title: '1. Open the Demonstration Case',
-    objective: 'Review case scope, objectives, and epistemic analyst notes.',
+    title: 'Start with the case',
     instructions:
-      'Explore the Overview tab for "Operation Glass Harbor (Fictional Demo)". Notice the FICTIONAL DEMO badge and real live metrics (22 evidence records, 14 entities, 16 timeline events, 3 competing hypotheses).',
+      'Four containers went missing from the ship MV Albatross. Everything in this case is made up. The overview says what the investigation is trying to find out and what has been collected so far.',
     buildRoute: (id) => `/investigations/${id}`,
   },
   {
     index: 1,
-    title: '2. Inspect a Piece of Evidence',
-    objective: 'Examine immutable evidence hashes, provenance, and extracted content.',
+    title: 'Open a piece of evidence',
     instructions:
-      'Click any evidence item (such as "Corvina Berth 7 Manifest Export" or "Cold-Chain IoT Temperature Sensor Log") to open the Evidence Inspector, check its SHA-256 digest, duplicate hash matches, and linked entities.',
+      'Choose any item, for example "Cold-Chain IoT Temperature Sensor Log". You can read its contents, see where it came from, and check that the file has not changed since it was added.',
     buildRoute: (id) => `/evidence?investigationId=${id}`,
   },
   {
     index: 2,
-    title: '3. Explore an Entity',
-    objective: 'Inspect structured entity attributes, aliases, and confidence assessments.',
+    title: 'Look up a person',
     instructions:
-      'Select "Henrik Lindholm" or "MV Albatross" to inspect aliases, structured passport/IMO attributes, linked evidence citations, and notice the alternate spelling record "Henrik Lindholme".',
+      'Choose "Henrik Lindholm". You will see other names they go by, their details, and the evidence that mentions them. There is also a "Henrik Lindholme": one person or two?',
     buildRoute: (id) => `/entities?investigationId=${id}`,
   },
   {
     index: 3,
-    title: '4. Discover a Relationship',
-    objective: 'Traverse the network graph, inspect citations, and compute centrality.',
+    title: 'Follow the connections',
     instructions:
-      'Click nodes or edges in the Relationship Graph (for example the opposing SUPPORTS / CONTRADICTS links between Henrik Lindholm and Berth 7), try Path Finder, or open Analytics to inspect Brandes betweenness centrality.',
+      'Each line is a link between two records. Select one to see the evidence behind it. Use "Find path" to see how two people or places are connected.',
     buildRoute: (id) => `/graph?investigationId=${id}`,
   },
   {
     index: 4,
-    title: '5. Reconstruct a Timeline',
-    objective: 'Compare multi-timezone sequences, uncertainty windows, and anomalies.',
+    title: 'Put events in order',
     instructions:
-      'Examine the Proportional Swimlane Track across Europe/Lisbon, Europe/Zurich, and UTC. Click the Temporal Analysis Findings callout to highlight Henrik Lindholm’s overlapping Geneva and Corvina sightings.',
+      'Events recorded in Lisbon, Zurich and UTC are placed on one timeline. Look for Henrik Lindholm in two places at once, and for events whose exact time is not known.',
     buildRoute: (id) => `/timeline?investigationId=${id}`,
   },
   {
     index: 5,
-    title: '6. Review a Detected Inconsistency',
-    objective: 'Inspect deterministic contradiction findings and false-positive guidance.',
+    title: 'Check what does not match',
     instructions:
-      'Click through the Discrepancy Review Queue (duplicate hashes, conflicting passports, conflicting arrival dates, and custom seal status rule). Review side-by-side Differing Fields and triage a finding.',
+      'Obscura compares records and lists the ones that disagree, such as two arrival dates for one ship. You decide whether each one matters.',
     buildRoute: (id) => `/analysis?investigationId=${id}`,
   },
   {
     index: 6,
-    title: '7. Compare Competing Hypotheses',
-    objective: 'Evaluate diagnostic evidence in the ACH Competing Matrix.',
+    title: 'Compare the explanations',
     instructions:
-      'Switch to the "Competing Matrix (ACH)" sub-tab to see how Cold-Chain IoT Logs and Sable Freeport’s negative receipt act as DIAGNOSTIC evidence differentiating H1 from H2 and H3 — with zero fabricated probabilities.',
+      'Three explanations are being considered. Open "Compare" to see which evidence fits each one, and which evidence tells them apart.',
     buildRoute: (id) => `/hypotheses?investigationId=${id}`,
   },
   {
     index: 7,
-    title: '8. Generate an Investigation Report',
-    objective: 'Export a traceable PDF 1.4 dossier or structured JSON archive.',
+    title: 'Share the result',
     instructions:
-      'Inspect the structured dossier preview with traceable [EV-###] citations and strict epistemic separation, then click "Export PDF Dossier" or "Export JSON Report". You can reset demo data anytime.',
+      'The report brings the case together, with a reference to the evidence behind each statement. Choose the sections you want, then print it or download it.',
     buildRoute: (id) => `/reports?investigationId=${id}`,
   },
 ];
@@ -79,42 +70,19 @@ interface TourState {
   active: boolean;
   demoInvestigationId: string | null;
   stepIndex: number;
-  completedSteps: number[];
   startTour: (demoInvestigationId: string) => void;
   goToStep: (index: number) => void;
-  markCompleted: (index: number) => void;
   stopTour: () => void;
+  reset: () => void;
 }
 
+const idle = { active: false, demoInvestigationId: null, stepIndex: 0 };
+
 export const useTourStore = create<TourState>((set) => ({
-  active: false,
-  demoInvestigationId: null,
-  stepIndex: 0,
-  completedSteps: [],
-
-  startTour: (demoInvestigationId) =>
-    set({
-      active: true,
-      demoInvestigationId,
-      stepIndex: 0,
-      completedSteps: [0],
-    }),
-
+  ...idle,
+  startTour: (demoInvestigationId) => set({ active: true, demoInvestigationId, stepIndex: 0 }),
   goToStep: (index) =>
-    set((state) => {
-      const clamped = Math.max(0, Math.min(GUIDED_TOUR_STEPS.length - 1, index));
-      const completed = state.completedSteps.includes(clamped)
-        ? state.completedSteps
-        : [...state.completedSteps, clamped];
-      return { stepIndex: clamped, completedSteps: completed };
-    }),
-
-  markCompleted: (index) =>
-    set((state) => ({
-      completedSteps: state.completedSteps.includes(index)
-        ? state.completedSteps
-        : [...state.completedSteps, index],
-    })),
-
+    set({ stepIndex: Math.max(0, Math.min(GUIDED_TOUR_STEPS.length - 1, index)) }),
   stopTour: () => set({ active: false }),
+  reset: () => set(idle),
 }));

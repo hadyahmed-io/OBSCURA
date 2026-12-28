@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import { ApiClientError } from '../api/client.js';
+
+/** The record is gone or has moved on, so this step can never work. Keeping it would block the rest. */
+const isHopeless = (error: unknown) =>
+  error instanceof ApiClientError && [400, 404, 409].includes(error.status);
 
 export interface UndoableCommand {
   readonly id: string;
@@ -56,7 +61,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
       notifyDataMutated();
       return command.label;
     } catch (error) {
-      set({ busy: false });
+      set((state) => ({ busy: false, past: isHopeless(error) ? state.past.slice(0, -1) : state.past }));
       throw error;
     }
   },
@@ -76,7 +81,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
       notifyDataMutated();
       return command.label;
     } catch (error) {
-      set({ busy: false });
+      set((state) => ({ busy: false, future: isHopeless(error) ? state.future.slice(1) : state.future }));
       throw error;
     }
   },

@@ -1,6 +1,6 @@
 import type { AffectedRecordRef, DifferingFieldComparison } from '@obscura/shared';
 import { normalizeText } from '../search-engine/index.js';
-import { buildInconsistencyFingerprint } from './built-in-rules.js';
+import { buildInconsistencyFingerprint, whenOf } from './built-in-rules.js';
 import type {
   ContradictionAnalysisInput,
   CustomRuleDefinitionInput,
@@ -23,6 +23,15 @@ function getNormalizedAttr(
   return null;
 }
 
+/** Plain words with single spaces, so that punctuation around a word does not matter. */
+const asWords = (text: string) =>
+  normalizeText(text)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Whole words only: a text that says "unsealed" does not say "sealed". */
+const says = (text: string, words: string) => ` ${text} `.includes(` ${words} `);
+
 /**
  * Deterministically evaluates a single investigator-defined custom rule without executing
  * arbitrary user code (structured declarative rule templates only).
@@ -36,7 +45,7 @@ export function evaluateCustomRule(
   const ruleId = `custom.${rule.id}`;
   const fpGuidance =
     rule.falsePositiveGuidance.trim() ||
-    'Investigator-defined rule. Verify source context and confirm whether flagged records represent a genuine discrepancy.';
+    'You wrote this rule yourself. Read both records before deciding.';
   const findings: DetectedInconsistencyCandidate[] = [];
 
   switch (rule.ruleKind) {
@@ -78,8 +87,8 @@ export function evaluateCustomRule(
               ruleName: rule.name,
               ruleCategory: 'custom',
               severity: rule.severity,
-              summary: `${rule.name}: "${a.name}" vs "${b.name}" differ on "${compareKey}"`,
-              explanation: `Both records share ${matchKey}="${sharedVal}", but assign conflicting values to "${compareKey}" ("${cmpA.value}" vs "${cmpB.value}").`,
+              summary: `${rule.name}: "${a.name}" and "${b.name}" do not agree on ${compareKey}`,
+              explanation: `Both have ${matchKey} "${sharedVal}", but ${compareKey} is "${cmpA.value}" in one and "${cmpB.value}" in the other.`,
               falsePositiveConsiderations: fpGuidance,
               affectedRecords: [
                 { recordType: 'entity', recordId: a.id, label: a.name, sublabel: a.entityType },
@@ -120,8 +129,8 @@ export function evaluateCustomRule(
           ruleName: rule.name,
           ruleCategory: 'custom',
           severity: rule.severity,
-          summary: `${rule.name}: "${ent.name}" lacks required attribute "${requiredKey}"`,
-          explanation: `Entity "${ent.name}" (${ent.entityType}) does not contain a populated "${requiredKey}" attribute required by custom rule "${rule.name}".`,
+          summary: `${rule.name}: "${ent.name}" has no ${requiredKey}`,
+          explanation: `Your rule says every record of this kind needs ${requiredKey}.`,
           falsePositiveConsiderations: fpGuidance,
           affectedRecords: [
             { recordType: 'entity', recordId: ent.id, label: ent.name, sublabel: ent.entityType },
@@ -130,9 +139,9 @@ export function evaluateCustomRule(
             {
               field: requiredKey,
               recordALabel: ent.name,
-              valueA: '(missing)',
-              recordBLabel: 'Rule expectation',
-              valueB: `Non-empty "${requiredKey}"`,
+              valueA: 'Not filled in',
+              recordBLabel: 'Your rule',
+              valueB: 'Must be filled in',
             },
           ],
           supportingEvidenceIds: [...ent.linkedEvidenceIds].sort(),
@@ -155,34 +164,34 @@ export function evaluateCustomRule(
 
         if (!Number.isNaN(startMs)) {
           if (!Number.isNaN(minMs) && startMs < minMs) {
-            reasons.push(`Event occurs before expected lower bound ${rule.config.minDate}.`);
+            reasons.push(`It happened before ${rule.config.minDate}.`);
             diffs.push({
-              field: 'start_timestamp',
+              field: 'time',
               recordALabel: ev.title,
-              valueA: ev.startTimestamp ?? 'N/A',
-              recordBLabel: 'Expected min date',
+              valueA: whenOf(ev),
+              recordBLabel: 'Earliest allowed',
               valueB: rule.config.minDate!,
             });
           }
           if (!Number.isNaN(maxMs) && startMs > maxMs) {
-            reasons.push(`Event occurs after expected upper bound ${rule.config.maxDate}.`);
+            reasons.push(`It happened after ${rule.config.maxDate}.`);
             diffs.push({
-              field: 'start_timestamp',
+              field: 'time',
               recordALabel: ev.title,
-              valueA: ev.startTimestamp ?? 'N/A',
-              recordBLabel: 'Expected max date',
+              valueA: whenOf(ev),
+              recordBLabel: 'Latest allowed',
               valueB: rule.config.maxDate!,
             });
           }
         }
 
         if (reqEv && ev.supportingEvidenceIds.length === 0) {
-          reasons.push('Event has zero linked supporting evidence records.');
+          reasons.push('No evidence is linked to it.');
           diffs.push({
             field: 'supporting_evidence',
             recordALabel: ev.title,
-            valueA: '0 linked evidence',
-            recordBLabel: 'Rule expectation',
+            valueA: 'None',
+            recordBLabel: 'Your rule',
             valueB: '>= 1 evidence citation',
           });
         }
@@ -195,7 +204,7 @@ export function evaluateCustomRule(
           ruleName: rule.name,
           ruleCategory: 'custom',
           severity: rule.severity,
-          summary: `${rule.name}: "${ev.title}" triggered temporal/evidence check`,
+          summary: `${rule.name}: "${ev.title}"`,
           explanation: reasons.join(' '),
           falsePositiveConsiderations: fpGuidance,
           affectedRecords: [
@@ -209,9 +218,9 @@ export function evaluateCustomRule(
     }
 
     case 'keyword_cooccurrence_conflict': {
-      const termA = normalizeText(rule.config.termA ?? '').trim();
-      const termB = normalizeText(rule.config.termB ?? '').trim();
-      const subject = normalizeText(rule.config.subjectKeyword ?? '').trim();
+      const termA = asWords(rule.config.termA ?? '');
+      const termB = asWords(rule.config.termB ?? '');
+      const subject = asWords(rule.config.subjectKeyword ?? '');
       if (!termA || !termB) return [];
 
       interface TextCorpusDoc {
@@ -229,9 +238,7 @@ export function evaluateCustomRule(
           recordId: ev.id,
           label: ev.title,
           sublabel: ev.evidenceType,
-          text: normalizeText(
-            [ev.title, ev.description, ev.notes, ...ev.extractedTexts].join(' '),
-          ),
+          text: asWords([ev.title, ev.description, ev.notes, ...ev.extractedTexts].join(' ')),
           evidenceIds: [ev.id],
         })),
         ...input.events.map((ev) => ({
@@ -239,7 +246,7 @@ export function evaluateCustomRule(
           recordId: ev.id,
           label: ev.title,
           sublabel: ev.category,
-          text: normalizeText([ev.title, ev.description, ev.notes, ev.location ?? ''].join(' ')),
+          text: asWords([ev.title, ev.description, ev.notes, ev.location ?? ''].join(' ')),
           evidenceIds: [...ev.supportingEvidenceIds],
         })),
         ...input.notes.map((n) => ({
@@ -247,18 +254,19 @@ export function evaluateCustomRule(
           recordId: n.id,
           label: n.title,
           sublabel: n.epistemicLabel,
-          text: normalizeText(`${n.title} ${n.content}`),
+          text: asWords(`${n.title} ${n.content}`),
           evidenceIds: [],
         })),
       ];
 
       const matchesA = corpus.filter(
-        (doc) => doc.text.includes(termA) && (!subject || doc.text.includes(subject)),
+        (doc) => says(doc.text, termA) && (!subject || says(doc.text, subject)),
       );
       const matchesB = corpus.filter(
-        (doc) => doc.text.includes(termB) && (!subject || doc.text.includes(subject)),
+        (doc) => says(doc.text, termB) && (!subject || says(doc.text, subject)),
       );
 
+      const seenPairs = new Set<string>();
       for (const a of matchesA) {
         for (const b of matchesB) {
           if (a.recordId === b.recordId && a.recordType === b.recordType) continue;
@@ -267,7 +275,8 @@ export function evaluateCustomRule(
             [`${a.recordType}:${a.recordId}`, `${b.recordType}:${b.recordId}`],
             `${termA}|${termB}`,
           );
-          if (findings.some((f) => f.fingerprint === pairKey)) continue;
+          if (seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
 
           findings.push({
             fingerprint: pairKey,
@@ -275,10 +284,10 @@ export function evaluateCustomRule(
             ruleName: rule.name,
             ruleCategory: 'custom',
             severity: rule.severity,
-            summary: `${rule.name}: "${a.label}" ("${rule.config.termA}") conflicts with "${b.label}" ("${rule.config.termB}")`,
-            explanation: `Two investigation records${
-              subject ? ` referencing "${rule.config.subjectKeyword}"` : ''
-            } contain mutually flagged terms: "${a.label}" contains "${rule.config.termA}" while "${b.label}" contains "${rule.config.termB}". Review the surrounding text in both sources.`,
+            summary: `${rule.name}: "${a.label}" says "${rule.config.termA}", "${b.label}" says "${rule.config.termB}"`,
+            explanation: `${
+              subject ? `Both mention "${rule.config.subjectKeyword}". ` : ''
+            }Read the words around "${rule.config.termA}" and "${rule.config.termB}" in the two texts.`,
             falsePositiveConsiderations: fpGuidance,
             affectedRecords: [
               { recordType: a.recordType, recordId: a.recordId, label: a.label, sublabel: a.sublabel },
@@ -286,11 +295,11 @@ export function evaluateCustomRule(
             ],
             differingFields: [
               {
-                field: subject ? `claim_regarding_${subject}` : 'competing_claim_terms',
+                field: 'wording',
                 recordALabel: a.label,
-                valueA: `Contains "${rule.config.termA}"`,
+                valueA: `Says "${rule.config.termA}"`,
                 recordBLabel: b.label,
-                valueB: `Contains "${rule.config.termB}"`,
+                valueB: `Says "${rule.config.termB}"`,
               },
             ],
             supportingEvidenceIds: Array.from(new Set([...a.evidenceIds, ...b.evidenceIds])).sort(),

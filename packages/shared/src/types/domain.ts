@@ -174,6 +174,8 @@ export const AUDIT_ACTION_TYPES = [
   'auth.login',
   'auth.logout',
   'auth.password_changed',
+  'auth.login_failed',
+  'auth.session_revoked',
   'investigation.created',
   'investigation.updated',
   'investigation.archived',
@@ -382,7 +384,6 @@ export interface CommandCenterSummary {
   recentActivity: AuditEventRecord[];
   systemStatus: {
     databaseDriver: 'postgres' | 'pglite';
-    phase: number;
     uptimeSeconds: number;
   };
 }
@@ -1215,6 +1216,15 @@ export interface InvestigationBackupArchive {
         stance: HypothesisEvidenceStance;
         notes: string;
       }>;
+    }>;
+    /** Decisions about conflicts. The conflicts themselves are found again after restoring. */
+    reviews: Array<{
+      rule: string;
+      records: Array<{ recordType: string; label: string }>;
+      status: InconsistencyStatus;
+      reviewNotes: string;
+      evidenceLegacyIds: string[];
+      reviewedAt: string | null;
     }>;
   };
 }

@@ -1,26 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowLeft, CalendarPlus, ListFilter, Pencil, Trash2, X } from 'lucide-react';
 import {
-  AlertTriangle,
-  Clock,
-  Edit3,
-  FileSearch,
-  MapPin,
-  Plus,
-  Search,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react';
-import {
-  formatTemporalDisplay,
+  COMMON_TIMEZONES,
+  localWallTimeToUtcIso,
   reconstructTimeline,
   UNSPECIFIED_TIMEZONE,
+  type ReconstructedEvent,
   type TimelineGroupBy,
 } from '@obscura/core';
 import {
   EVENT_CATEGORIES,
   formatCategoryLabel,
-  TIMESTAMP_PRECISIONS,
   type EventCategory,
   type InvestigationTimelinePayload,
   type TimelineEventRecord,
@@ -29,791 +20,580 @@ import {
 import {
   Badge,
   Button,
+  cn,
   ConfirmDialog,
   DatePicker,
   EmptyState,
-  Input,
   Panel,
   Select,
-  type SelectOption,
 } from '@obscura/ui';
-import { api, ApiClientError } from '../../api/client.js';
-import { useToastStore } from '../../stores/ui-store.js';
+import { api } from '../../api/client.js';
+import {
+  formatDuration,
+  formatEventClock,
+  formatEventTime,
+  PRECISION_LABELS,
+  zoneName,
+} from '../../lib/event-time.js';
+import { CONFIDENCE_LABELS, labelOptions, RELIABILITY_LABELS } from '../../lib/labels.js';
+import { errorText, notifyDone, notifyFailed } from '../../lib/notify.js';
+import { plural } from '../../lib/presenters.js';
+import { useParam } from '../../lib/use-param.js';
+import { LoadError, LoadingLine } from '../CaseSection.js';
+import { Facts, FilterSummary, RecordRow, SearchBox, SplitView } from '../RecordList.js';
 import { EventFormModal } from './EventFormModal.js';
 import { TimelineTrackChart } from './TimelineTrackChart.js';
 
-interface TimelineExplorerViewProps {
-  investigationId: string;
-  onTimelineMutated?: () => void;
+type Item = ReconstructedEvent<TimelineEventRecord>;
+
+const NO_FILTERS = {
+  search: '',
+  category: 'all',
+  precision: 'all',
+  entity: 'all',
+  evidence: 'all',
+  from: '',
+  to: '',
+};
+const GROUPS = [
+  { value: 'day', label: 'By day' },
+  { value: 'month', label: 'By month' },
+  { value: 'category', label: 'By kind' },
+  { value: 'none', label: 'One list' },
+];
+const ownZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const ZONES = [
+  ...COMMON_TIMEZONES.filter((z) => z.value !== UNSPECIFIED_TIMEZONE),
+  ...(COMMON_TIMEZONES.some((z) => z.value === ownZone)
+    ? []
+    : [{ value: ownZone, label: zoneName(ownZone) }]),
+].map((z) => ({ value: z.value as string, label: `${z.label} time` }));
+
+function EventReader({
+  item,
+  caseId,
+  zone,
+  problems,
+  onClose,
+  onEdit,
+  onDelete,
+}: {
+  item: Item;
+  caseId: string;
+  zone: string;
+  problems: Array<{ id: string; summary: string; explanation: string }>;
+  onClose: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { event, bounds } = item;
+  const zoneKnown = event.timezone !== UNSPECIFIED_TIMEZONE;
+  const at = (ms: number, inZone: string) => formatEventTime(ms, inZone, event.timestampPrecision);
+  const linkClass = 'font-medium text-accent hover:underline';
+  return (
+    <article>
+      <Button
+        variant="ghost"
+        size="xs"
+        className="mb-3 -ml-2 xl:hidden"
+        leftIcon={<ArrowLeft className="h-4 w-4" />}
+        onClick={onClose}
+      >
+        All events
+      </Button>
+      <Panel>
+        <header className="flex items-start gap-3">
+          <h2 dir="auto" className="min-w-0 flex-1 text-lg font-bold break-words">
+            {event.title}
+          </h2>
+          <div className="-mt-1 -mr-1 flex shrink-0">
+            <Button variant="ghost" size="xs" className="w-8 px-0" aria-label="Edit event" title="Edit event" onClick={onEdit}>
+              <Pencil className="h-4 w-4" />
+            </Button>
+            <Button variant="ghost" size="xs" className="w-8 px-0" aria-label="Delete event" title="Delete event" onClick={onDelete}>
+              <Trash2 className="h-4 w-4" />
+            </Button>
+            <Button variant="ghost" size="xs" className="hidden w-8 px-0 xl:inline-flex" aria-label="Close" title="Close" onClick={onClose}>
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </header>
+
+        <div className="mt-4 space-y-6">
+          {problems.map((p) => (
+            <div key={p.id} className="rounded-md bg-warn-wash p-3 text-sm">
+              <p className="font-semibold">{p.summary}</p>
+              <p className="mt-0.5 text-soft">{p.explanation}</p>
+            </div>
+          ))}
+          <Facts
+            rows={[
+              ['Kind', formatCategoryLabel(event.category)],
+              [
+                'When',
+                bounds.anchorStartMs === null
+                  ? 'No date'
+                  : `${at(bounds.anchorStartMs, event.timezone)}, ${zoneKnown ? `${zoneName(event.timezone)} time` : 'time zone not known'}`,
+              ],
+              [
+                'Until',
+                bounds.isDuration && bounds.anchorEndMs !== null
+                  ? `${at(bounds.anchorEndMs, event.timezone)} (${formatDuration(bounds.anchorEndMs - bounds.anchorStartMs!)})`
+                  : null,
+              ],
+              [
+                `In ${zoneName(zone)}`,
+                bounds.anchorStartMs !== null && zoneKnown && event.timezone !== zone
+                  ? at(bounds.anchorStartMs, zone)
+                  : null,
+              ],
+              ['In the source', event.rawDateText],
+              ['How exact', PRECISION_LABELS[event.timestampPrecision]],
+              ['Place', event.location],
+              ['How sure', CONFIDENCE_LABELS[event.confidence]],
+              ['Source', RELIABILITY_LABELS[event.sourceReliability]],
+            ]}
+          />
+          {event.description && (
+            <p dir="auto" className="max-w-[70ch] text-sm whitespace-pre-wrap">
+              {event.description}
+            </p>
+          )}
+          {event.notes && (
+            <section>
+              <h3 className="text-base font-semibold">Your notes</h3>
+              <p dir="auto" className="mt-1 max-w-[70ch] text-sm whitespace-pre-wrap">
+                {event.notes}
+              </p>
+            </section>
+          )}
+          <section>
+            <h3 className="text-base font-semibold">Who and what was involved</h3>
+            {event.associatedEntities.length === 0 && (
+              <p className="mt-1 text-sm text-soft">Nobody and nothing is linked yet.</p>
+            )}
+            <ul className="mt-1.5">
+              {event.associatedEntities.map((ent) => (
+                <li key={ent.id} className="border-t border-line py-2 text-sm">
+                  <Link
+                    dir="auto"
+                    to={`/entities?investigationId=${caseId}&entityId=${ent.id}`}
+                    className={linkClass}
+                  >
+                    {ent.name}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section>
+            <h3 className="text-base font-semibold">Evidence</h3>
+            {event.supportingEvidence.length === 0 && (
+              <p className="mt-1 text-sm text-soft">Nothing backs this event yet.</p>
+            )}
+            <ul className="mt-1.5">
+              {event.supportingEvidence.map((ev) => (
+                <li key={ev.id} className="border-t border-line py-2 text-sm">
+                  <Link
+                    dir="auto"
+                    to={`/evidence?investigationId=${caseId}&evidenceId=${ev.id}`}
+                    className={linkClass}
+                  >
+                    {ev.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+      </Panel>
+    </article>
+  );
 }
 
-const DISPLAY_TZ_OPTIONS: SelectOption[] = [
-  { value: 'UTC', label: 'Display TZ: UTC' },
-  { value: 'America/New_York', label: 'Display TZ: New York' },
-  { value: 'Europe/London', label: 'Display TZ: London' },
-  { value: 'Europe/Berlin', label: 'Display TZ: Berlin' },
-  { value: 'Africa/Cairo', label: 'Display TZ: Cairo' },
-  { value: 'Asia/Tokyo', label: 'Display TZ: Tokyo' },
-];
-
-const GROUP_BY_OPTIONS: SelectOption[] = [
-  { value: 'day', label: 'Group: By Day' },
-  { value: 'month', label: 'Group: By Month' },
-  { value: 'category', label: 'Group: By Category' },
-  { value: 'none', label: 'Group: Flat Chronological' },
-];
-
-function formatDurationHuman(ms: number): string {
-  const mins = Math.round(ms / 60_000);
-  if (mins < 60) return `${mins}m`;
-  const hrs = mins / 60;
-  if (hrs < 48) return `${hrs.toFixed(1)}h`;
-  return `${(hrs / 24).toFixed(1)}d`;
-}
-
-export function TimelineExplorerView({
-  investigationId,
-  onTimelineMutated,
-}: TimelineExplorerViewProps) {
-  const pushToast = useToastStore((s) => s.push);
-
-  const [payload, setPayload] = useState<InvestigationTimelinePayload | null>(null);
-  const [loading, setLoading] = useState(true);
+export function TimelineExplorerView({ investigationId }: { investigationId: string }) {
+  const [selectedId, select] = useParam('eventId');
+  const [data, setData] = useState<InvestigationTimelinePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  // Filters & view controls
-  const [searchQuery, setSearchQuery] = useState('');
-  const [category, setCategory] = useState<string>('all');
-  const [precision, setPrecision] = useState<string>('all');
-  const [entityFilter, setEntityFilter] = useState<string>('all');
-  const [evidenceFilter, setEvidenceFilter] = useState<string>('all');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
-  const [displayTz, setDisplayTz] = useState('UTC');
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
+  const [zone, setZone] = useState('UTC');
   const [groupBy, setGroupBy] = useState<TimelineGroupBy>('day');
-
-  // Selection, highlight, modals
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [highlightedEventIds, setHighlightedEventIds] = useState<Set<string> | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editingEvent, setEditingEvent] = useState<TimelineEventRecord | null>(null);
-  const [deletingEvent, setDeletingEvent] = useState<TimelineEventRecord | null>(null);
-  const [busyDelete, setBusyDelete] = useState(false);
+  const [lit, setLit] = useState<{ id: string; events: Set<string> } | null>(null);
+  const [form, setForm] = useState<{ existing: TimelineEventRecord | null } | null>(null);
+  const [deleting, setDeleting] = useState<TimelineEventRecord | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
     try {
-      const res = await api.timeline.get(investigationId);
-      setPayload(res);
+      setData(await api.timeline.get(investigationId));
+      setError(null);
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to load timeline.');
-    } finally {
-      setLoading(false);
+      setError(errorText(err));
     }
   }, [investigationId]);
 
   useEffect(() => {
     void load();
+    window.addEventListener('obscura:data-mutated', load);
+    return () => window.removeEventListener('obscura:data-mutated', load);
   }, [load]);
 
-  const categoryOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Categories' },
-      ...EVENT_CATEGORIES.map((c) => ({ value: c, label: formatCategoryLabel(c) })),
-    ],
-    [],
-  );
-
-  const precisionOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Precisions' },
-      ...TIMESTAMP_PRECISIONS.map((p) => ({ value: p, label: formatCategoryLabel(p) })),
-    ],
-    [],
-  );
-
-  const entityOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Entities (Timeline)' },
-      ...(payload?.availableEntities ?? []).map((e) => ({
-        value: e.id,
-        label: `Entity: ${e.name}`,
-      })),
-    ],
-    [payload?.availableEntities],
-  );
-
-  const evidenceOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Evidence Sources' },
-      ...(payload?.availableEvidence ?? []).map((ev) => ({
-        value: ev.id,
-        label: `Evidence: ${ev.title}`,
-      })),
-    ],
-    [payload?.availableEvidence],
-  );
-
-  const entityNameMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const ent of payload?.availableEntities ?? []) {
-      map[ent.id] = ent.name;
-    }
-    return map;
-  }, [payload?.availableEntities]);
-
-  const reconstructed = useMemo(() => {
-    if (!payload) return null;
-    const fromMs = fromDate.trim() ? Date.parse(`${fromDate.trim()}T00:00:00.000Z`) : undefined;
-    const toMs = toDate.trim() ? Date.parse(`${toDate.trim()}T23:59:59.999Z`) : undefined;
-
-    return reconstructTimeline(payload.events, {
-      category: category as EventCategory | 'all',
-      precision: precision as TimestampPrecision | 'all',
-      entityId: entityFilter !== 'all' ? entityFilter : undefined,
-      evidenceId: evidenceFilter !== 'all' ? evidenceFilter : undefined,
-      fromMs: fromMs && !Number.isNaN(fromMs) ? fromMs : undefined,
-      toMs: toMs && !Number.isNaN(toMs) ? toMs : undefined,
-      searchQuery,
+  const timeline = useMemo(() => {
+    if (!data) return null;
+    const midnight = (day: string) => {
+      const iso = day && localWallTimeToUtcIso(day, zone);
+      return iso ? Date.parse(iso) : undefined;
+    };
+    const nextDay = (day: string) => {
+      const ms = Date.parse(`${day}T00:00:00Z`);
+      return Number.isNaN(ms) ? '' : new Date(ms + 86_400_000).toISOString().slice(0, 10);
+    };
+    const until = filters.to ? midnight(nextDay(filters.to)) : undefined;
+    return reconstructTimeline(data.events, {
+      category: filters.category as EventCategory | 'all',
+      precision: filters.precision as TimestampPrecision | 'all',
+      entityId: filters.entity === 'all' ? undefined : filters.entity,
+      evidenceId: filters.evidence === 'all' ? undefined : filters.evidence,
+      fromMs: midnight(filters.from),
+      toMs: until === undefined ? undefined : until - 1,
+      searchQuery: filters.search,
       groupBy,
-      displayTimeZone: displayTz,
-      entityNames: entityNameMap,
+      displayTimeZone: zone,
+      entityNames: Object.fromEntries(data.availableEntities.map((e) => [e.id, e.name])),
     });
-  }, [
-    payload,
-    category,
-    precision,
-    entityFilter,
-    evidenceFilter,
-    fromDate,
-    toDate,
-    searchQuery,
-    groupBy,
-    displayTz,
-    entityNameMap,
-  ]);
+  }, [data, filters, groupBy, zone]);
 
-  const selectedItem = useMemo(() => {
-    if (!reconstructed || !selectedEventId) return null;
-    return (
-      reconstructed.anchored.find((i) => i.event.id === selectedEventId) ??
-      reconstructed.unanchored.find((i) => i.event.id === selectedEventId) ??
-      null
+  if (!data || !timeline) {
+    return error ? (
+      <LoadError message={error} onRetry={() => void load()} />
+    ) : (
+      <LoadingLine>Loading events</LoadingLine>
     );
-  }, [reconstructed, selectedEventId]);
+  }
 
-  const handleDelete = async () => {
-    if (!deletingEvent) return;
-    setBusyDelete(true);
+  const active = (Object.keys(NO_FILTERS) as Array<keyof typeof NO_FILTERS>).filter(
+    (key) => filters[key].trim() !== NO_FILTERS[key],
+  );
+  const activeInDrawer = active.filter((key) => key !== 'search').length;
+  const set = (change: Partial<typeof NO_FILTERS>) => setFilters((prev) => ({ ...prev, ...change }));
+  const titleOf = (id: string) => data.events.find((e) => e.id === id)?.title ?? 'an event';
+  const all = [...timeline.anchored, ...timeline.unanchored];
+  const selected = all.find((i) => i.event.id === selectedId);
+
+  const remove = async () => {
+    if (!deleting) return;
+    setBusy(true);
     try {
-      await api.timeline.deleteEvent(investigationId, deletingEvent.id);
-      if (selectedEventId === deletingEvent.id) setSelectedEventId(null);
-      setDeletingEvent(null);
+      await api.timeline.deleteEvent(investigationId, deleting.id);
+      notifyDone('Event deleted', deleting.title);
+      if (selectedId === deleting.id) select(null);
+      setDeleting(null);
       await load();
-      onTimelineMutated?.();
-      pushToast({ tone: 'warning', title: 'Timeline event deleted' });
     } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Deletion failed',
-        description: err instanceof ApiClientError ? err.message : 'Unable to delete event.',
-      });
+      notifyFailed('The event was not deleted', err);
     } finally {
-      setBusyDelete(false);
+      setBusy(false);
     }
   };
 
-  if (loading && !payload) {
-    return <Panel><p className="text-xs text-[#738096]">Reconstructing timeline…</p></Panel>;
+  const addButton = (
+    <Button
+      variant="primary"
+      leftIcon={<CalendarPlus className="h-4 w-4" />}
+      onClick={() => setForm({ existing: null })}
+    >
+      Add event
+    </Button>
+  );
+  const dialogs = (
+    <>
+      <EventFormModal
+        open={Boolean(form)}
+        onClose={() => setForm(null)}
+        investigationId={investigationId}
+        availableEntities={data.availableEntities}
+        availableEvidence={data.availableEvidence}
+        existing={form?.existing}
+        onSaved={(saved) => {
+          select(saved.id);
+          void load();
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        onClose={() => setDeleting(null)}
+        onConfirm={remove}
+        loading={busy}
+        title="Delete this event?"
+        description="The people, things and evidence linked to it stay. This cannot be undone."
+        confirmLabel="Delete event"
+      />
+    </>
+  );
+
+  if (data.events.length === 0) {
+    return (
+      <Panel>
+        <EmptyState
+          icon={<CalendarPlus className="h-5 w-5" />}
+          title="No events yet"
+          description="Add what happened and when, as exactly as the source says. Obscura puts everything in order and points out times that cannot both be right."
+          action={addButton}
+        />
+        {dialogs}
+      </Panel>
+    );
   }
 
-  if (error || !payload || !reconstructed) {
-    return <Panel><p className="text-xs text-[#F39AA2]">{error ?? 'Timeline unavailable.'}</p></Panel>;
-  }
+  const findings = [
+    ...timeline.anomalies.map((a) => ({
+      id: a.id,
+      summary: a.summary,
+      detail: a.explanation,
+      events: a.eventIds,
+    })),
+    ...timeline.gaps.map((g) => ({
+      id: g.id,
+      summary: `Nothing known for ${formatDuration(g.durationMs)}`,
+      detail: `Between "${titleOf(g.beforeEventId)}" and "${titleOf(g.afterEventId)}".`,
+      events: [g.beforeEventId, g.afterEventId],
+    })),
+  ];
+
+  const row = (item: Item) => {
+    const { event, bounds } = item;
+    const clock =
+      bounds.anchorStartMs === null
+        ? (event.rawDateText ?? 'No date')
+        : groupBy === 'day'
+          ? formatEventClock(bounds.anchorStartMs, zone, event.timestampPrecision)
+          : formatEventTime(bounds.anchorStartMs, zone, event.timestampPrecision);
+    return (
+      <RecordRow
+        key={event.id}
+        selected={event.id === selectedId}
+        onSelect={() => {
+          setLit(null);
+          select(event.id);
+        }}
+        title={event.title}
+        meta={[
+          clock,
+          bounds.isDuration &&
+            bounds.anchorEndMs !== null &&
+            `lasted ${formatDuration(bounds.anchorEndMs - bounds.anchorStartMs!)}`,
+          event.location,
+          event.associatedEntities.map((e) => e.name).join(', '),
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+        badges={
+          item.anomalyIds.length > 0 || item.orderingStatus === 'estimated' ? (
+            <>
+              {item.anomalyIds.length > 0 && <Badge tone="danger">Check this</Badge>}
+              {item.orderingStatus === 'estimated' && <Badge tone="warning">Order not certain</Badge>}
+            </>
+          ) : undefined
+        }
+        trailing={
+          event.supportingEvidence.length > 0
+            ? `${event.supportingEvidence.length} evidence`
+            : 'No evidence'
+        }
+      />
+    );
+  };
+
+  const groupTitle = (key: string, label: string, items: Item[]) =>
+    groupBy === 'day' || groupBy === 'month'
+      ? formatEventTime(items[0]!.bounds.anchorStartMs!, zone, groupBy)
+      : groupBy === 'category'
+        ? formatCategoryLabel(key)
+        : label;
+
+  const list = (
+    <div className="space-y-6">
+      {timeline.groups.map((group) => (
+        <section key={group.key}>
+          <h2 className="mb-2 text-base font-semibold">
+            {groupTitle(group.key, group.label, group.items)}
+          </h2>
+          <Panel noPadding>
+            <ul>{group.items.map(row)}</ul>
+          </Panel>
+        </section>
+      ))}
+      {timeline.unanchored.length > 0 && (
+        <section>
+          <h2 className="text-base font-semibold">No date</h2>
+          <p className="mb-2 text-xs text-soft">
+            Nobody has said when these happened, so they are not placed in the order.
+          </p>
+          <Panel noPadding>
+            <ul>{timeline.unanchored.map(row)}</ul>
+          </Panel>
+        </section>
+      )}
+      {all.length === 0 && <p className="py-8 text-sm text-soft">No event fits these filters.</p>}
+    </div>
+  );
 
   return (
     <div className="space-y-4">
-      {/* Unified Temporal Telemetry Rail */}
-      <section
-        aria-label="Timeline summary metrics"
-        className="rounded-[8px] border border-[#222B3B] bg-[#131821] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.3)]"
-      >
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-[#1E2634]">
-          {[
-            { label: 'Total Events', val: reconstructed.stats.totalEvents, cls: 'text-[#F1F3F6]' },
-            {
-              label: 'Established Order',
-              val: reconstructed.stats.establishedOrderCount,
-              cls: 'text-[#6FD6B2]',
-            },
-            {
-              label: 'Estimated / Uncertain',
-              val: reconstructed.stats.estimatedOrderCount,
-              cls: 'text-[#F0C479]',
-            },
-            { label: 'Unanchored', val: reconstructed.stats.unanchoredCount, cls: 'text-[#B4C0D2]' },
-            { label: 'Overlaps', val: reconstructed.stats.overlapCount, cls: 'text-[#98BDF8]' },
-            {
-              label: 'Anomalies',
-              val: reconstructed.stats.anomalyCount,
-              cls: reconstructed.stats.anomalyCount > 0 ? 'text-[#F3969E]' : 'text-[#98A6BC]',
-            },
-            { label: 'Missing Gaps', val: reconstructed.stats.gapCount, cls: 'text-[#C3B8FC]' },
-          ].map((cell) => (
-            <div key={cell.label} className="px-3.5 py-3">
-              <p className="text-[11px] font-medium text-[#8B98AE] truncate">{cell.label}</p>
-              <p className={`mt-1 font-mono text-xl font-semibold tabular-nums ${cell.cls}`}>
-                {cell.val}
-              </p>
-            </div>
-          ))}
+      {error && <LoadError message={error} onRetry={() => void load()} />}
+      <div className="flex flex-wrap gap-2">
+        <SearchBox
+          className="min-w-0 flex-[1_1_16rem]"
+          label="Find an event"
+          value={filters.search}
+          onChange={(search) => set({ search })}
+        />
+        <Button
+          aria-expanded={showFilters}
+          className={cn(showFilters && 'bg-accent-wash')}
+          leftIcon={<ListFilter className="h-4 w-4" />}
+          onClick={() => setShowFilters((v) => !v)}
+        >
+          {activeInDrawer > 0 ? `Filters (${activeInDrawer})` : 'Filters'}
+        </Button>
+        <div className="w-32">
+          <Select
+            aria-label="Group events"
+            value={groupBy}
+            options={GROUPS}
+            onChange={(val) => setGroupBy(val as TimelineGroupBy)}
+          />
         </div>
-      </section>
-
-      {/* Filter & Controls Toolbar */}
-      <Panel>
-        <div className="flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[220px]">
-              <Search className="h-3.5 w-3.5 text-[#667387] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <Input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search event titles, descriptions, locations, or raw date notes…"
-                className="pl-8"
-              />
-            </div>
-
-            <div className="w-40">
-              <DatePicker
-                value={fromDate}
-                onChange={setFromDate}
-                placeholder="From YYYY-MM-DD"
-                aria-label="Filter from date"
-              />
-            </div>
-            <div className="w-40">
-              <DatePicker
-                value={toDate}
-                onChange={setToDate}
-                placeholder="To YYYY-MM-DD"
-                aria-label="Filter to date"
-              />
-            </div>
-
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<Plus className="h-3.5 w-3.5" />}
-              onClick={() => {
-                setEditingEvent(null);
-                setModalOpen(true);
-              }}
-            >
-              Add Event
-            </Button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
-            <Select
-              aria-label="Filter by entity"
-              value={entityFilter}
-              options={entityOptions}
-              onChange={setEntityFilter}
-            />
-            <Select
-              aria-label="Filter by evidence"
-              value={evidenceFilter}
-              options={evidenceOptions}
-              onChange={setEvidenceFilter}
-            />
-            <Select
-              aria-label="Filter by event category"
-              value={category}
-              options={categoryOptions}
-              onChange={setCategory}
-            />
-            <Select
-              aria-label="Filter by timestamp precision"
-              value={precision}
-              options={precisionOptions}
-              onChange={setPrecision}
-            />
-            <Select
-              aria-label="Group timeline events"
-              value={groupBy}
-              options={GROUP_BY_OPTIONS}
-              onChange={(val) => setGroupBy(val as TimelineGroupBy)}
-            />
-            <Select
-              aria-label="Display timezone"
-              value={displayTz}
-              options={DISPLAY_TZ_OPTIONS}
-              onChange={setDisplayTz}
-            />
-          </div>
-
-          <p className="text-[11.5px] text-[#8391A7] pt-1 border-t border-[#1D2533]">
-            Display timezone (<span className="font-mono text-[#B9C6DA]">{displayTz}</span>) changes
-            viewing presentation only—original source timestamps and unspecified-timezone uncertainty
-            windows are never altered or silently reinterpreted as UTC.
-          </p>
+        <div className="w-44">
+          <Select aria-label="Show times in" value={zone} options={ZONES} onChange={setZone} />
         </div>
-      </Panel>
+        {addButton}
+      </div>
 
-      {/* Proportional Swimlane & Duration Track */}
-      {reconstructed.anchored.length > 0 && (
+      {showFilters && (
+        <div className="grid gap-3 rounded-md bg-sunk p-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Select
+            aria-label="Who or what"
+            searchable
+            value={filters.entity}
+            options={[
+              { value: 'all', label: 'Anyone and anything' },
+              ...data.availableEntities.map((e) => ({ value: e.id, label: e.name })),
+            ]}
+            onChange={(entity) => set({ entity })}
+          />
+          <Select
+            aria-label="Evidence"
+            searchable
+            value={filters.evidence}
+            options={[
+              { value: 'all', label: 'Any evidence or none' },
+              ...data.availableEvidence.map((e) => ({ value: e.id, label: e.title })),
+            ]}
+            onChange={(evidence) => set({ evidence })}
+          />
+          <Select
+            aria-label="Kind"
+            value={filters.category}
+            options={[
+              { value: 'all', label: 'Any kind' },
+              ...EVENT_CATEGORIES.map((c) => ({ value: c, label: formatCategoryLabel(c) })),
+            ]}
+            onChange={(category) => set({ category })}
+          />
+          <Select
+            aria-label="How exact"
+            value={filters.precision}
+            options={[{ value: 'all', label: 'Exact or not' }, ...labelOptions(PRECISION_LABELS)]}
+            onChange={(precision) => set({ precision })}
+          />
+          <DatePicker
+            aria-label="From day"
+            placeholder="From day"
+            value={filters.from}
+            onChange={(from) => set({ from })}
+          />
+          <DatePicker
+            aria-label="Up to day"
+            placeholder="Up to day"
+            value={filters.to}
+            onChange={(to) => set({ to })}
+          />
+        </div>
+      )}
+      {active.length > 0 && (
+        <FilterSummary
+          text={plural(all.length, 'event fits', 'events fit')}
+          onClear={() => setFilters(NO_FILTERS)}
+        />
+      )}
+
+      {timeline.anchored.length > 0 && (
         <TimelineTrackChart
-          items={reconstructed.anchored}
-          laneCount={reconstructed.laneCount}
-          spanStartMs={reconstructed.spanStartMs}
-          spanEndMs={reconstructed.spanEndMs}
-          gaps={reconstructed.gaps}
-          displayTimeZone={displayTz}
-          selectedEventId={selectedEventId}
-          highlightedEventIds={highlightedEventIds}
+          items={timeline.anchored}
+          spanStartMs={timeline.spanStartMs!}
+          spanEndMs={timeline.spanEndMs!}
+          gaps={timeline.gaps}
+          displayTimeZone={zone}
+          selectedEventId={selected?.event.id ?? null}
+          highlightedEventIds={lit?.events ?? null}
           onSelectEvent={(id) => {
-            setHighlightedEventIds(null);
-            setSelectedEventId(id);
+            setLit(null);
+            select(id);
           }}
         />
       )}
 
-      {/* Temporal Anomalies & Missing Gaps Callouts */}
-      {(reconstructed.anomalies.length > 0 || reconstructed.gaps.length > 0) && (
-        <Panel
-          title={`Temporal Analysis Findings (${reconstructed.anomalies.length} ${
-            reconstructed.anomalies.length === 1 ? 'anomaly' : 'anomalies'
-          } · ${reconstructed.gaps.length} ${reconstructed.gaps.length === 1 ? 'gap' : 'gaps'})`}
-          subtitle="Deterministic temporal checks; click a finding to highlight the involved events."
-        >
-          <div
-            className={`grid grid-cols-1 ${
-              reconstructed.anomalies.length + reconstructed.gaps.length > 1 ? 'md:grid-cols-2' : ''
-            } gap-2.5`}
-          >
-            {reconstructed.anomalies.map((anom) => (
-              <button
-                key={anom.id}
-                type="button"
-                onClick={() => {
-                  setHighlightedEventIds(new Set(anom.eventIds));
-                  if (anom.eventIds[0]) setSelectedEventId(anom.eventIds[0]);
-                }}
-                className={`text-left rounded-[5px] border p-3 transition-colors cursor-pointer ${
-                  anom.severity === 'high'
-                    ? 'border-[#DC5B66]/45 bg-[#DC5B66]/[0.07] hover:border-[#DC5B66]/75'
-                    : 'border-[#D99B43]/40 bg-[#D99B43]/[0.06] hover:border-[#D99B43]/70'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <AlertTriangle
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      anom.severity === 'high' ? 'text-[#EF8B94]' : 'text-[#E8BC76]'
-                    }`}
-                  />
-                  <Badge tone={anom.severity === 'high' ? 'danger' : 'warning'} mono>
-                    {anom.kind.replace(/_/g, ' ')}
-                  </Badge>
-                </div>
-                <p className="mt-1.5 text-xs font-semibold text-[#E6EAF0]">{anom.summary}</p>
-                <p className="mt-1 text-[11px] leading-relaxed text-[#A3AFC2]">
-                  {anom.explanation}
-                </p>
-              </button>
+      {findings.length > 0 && (
+        <details className="rounded-lg border border-line bg-surface" open={findings.length <= 3}>
+          <summary className="px-4 py-3 text-sm font-semibold sm:px-5">
+            {plural(findings.length, 'thing', 'things')} to check
+          </summary>
+          <ul>
+            {findings.map((f) => (
+              <li key={f.id} className="border-t border-line">
+                <button
+                  type="button"
+                  aria-pressed={lit?.id === f.id}
+                  onClick={() =>
+                    setLit((prev) =>
+                      prev?.id === f.id ? null : { id: f.id, events: new Set(f.events) },
+                    )
+                  }
+                  className={cn(
+                    'w-full px-4 py-2.5 text-left sm:px-5',
+                    lit?.id === f.id ? 'bg-accent-wash' : 'hover:bg-ground',
+                  )}
+                >
+                  <span className="block text-sm font-medium">{f.summary}</span>
+                  <span className="block text-xs text-soft">{f.detail}</span>
+                </button>
+              </li>
             ))}
-
-            {reconstructed.gaps.map((gap) => (
-              <button
-                key={gap.id}
-                type="button"
-                onClick={() => {
-                  setHighlightedEventIds(new Set([gap.beforeEventId, gap.afterEventId]));
-                  setSelectedEventId(gap.beforeEventId);
-                }}
-                className="text-left rounded-[5px] border border-[#8B7CF6]/35 bg-[#8B7CF6]/[0.06] p-3 hover:border-[#8B7CF6]/65 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <Clock className="h-3.5 w-3.5 text-[#B3A8FA]" />
-                  <Badge tone="violet" mono>
-                    MISSING PERIOD · {formatDurationHuman(gap.durationMs)}
-                  </Badge>
-                </div>
-                <p className="mt-1.5 text-xs font-medium text-[#E6EAF0]">
-                  Unexplained timeline gap of {formatDurationHuman(gap.durationMs)}
-                </p>
-                <p className="mt-1 font-mono text-[10.5px] text-[#8D99B0]">
-                  {formatTemporalDisplay(gap.startMs, displayTz, 'minute')} →{' '}
-                  {formatTemporalDisplay(gap.endMs, displayTz, 'minute')}
-                </p>
-              </button>
-            ))}
-          </div>
-        </Panel>
+          </ul>
+        </details>
       )}
 
-      {/* Main Split View: Grouped Chronological Stream + Event Inspector */}
-      <div className={`grid grid-cols-1 ${selectedItem ? 'xl:grid-cols-12' : ''} gap-4 items-start`}>
-        <div className={selectedItem ? 'xl:col-span-7 space-y-4' : 'space-y-4'}>
-          {reconstructed.anchored.length === 0 && reconstructed.unanchored.length === 0 ? (
-            <Panel>
-              <EmptyState
-                icon={<Clock className="h-5 w-5" />}
-                title="No timeline events match"
-                description="Record chronological events with explicit timezones, precision levels, durations, locations, and supporting evidence to reconstruct sequences."
-                action={
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    leftIcon={<Plus className="h-3.5 w-3.5" />}
-                    onClick={() => {
-                      setEditingEvent(null);
-                      setModalOpen(true);
-                    }}
-                  >
-                    Record First Event
-                  </Button>
-                }
-              />
-            </Panel>
-          ) : (
-            <>
-              {reconstructed.groups.map((group) => (
-                <Panel key={group.key} title={`${group.label} (${group.items.length})`} noPadding>
-                  <div className="divide-y divide-[#181F2B]">
-                    {group.items.map((item) => {
-                      const ev = item.event;
-                      const isSelected = selectedEventId === ev.id;
-                      const hasAnomaly = item.anomalyIds.length > 0;
-                      const durationMs =
-                        item.bounds.isDuration && item.bounds.anchorStartMs !== null && item.bounds.anchorEndMs !== null
-                          ? item.bounds.anchorEndMs - item.bounds.anchorStartMs
-                          : null;
-
-                      return (
-                        <div
-                          key={ev.id}
-                          onClick={() => setSelectedEventId(ev.id)}
-                          className={`px-4 py-3 transition-colors cursor-pointer ${
-                            isSelected ? 'bg-[#162033]' : 'hover:bg-[#121721]'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-[11px] text-[#8CB2F8]">
-                                  {formatTemporalDisplay(
-                                    item.bounds.anchorStartMs!,
-                                    displayTz,
-                                    ev.timestampPrecision,
-                                  )}
-                                </span>
-                                {durationMs && (
-                                  <Badge tone="info" mono>
-                                    {formatDurationHuman(durationMs)}
-                                  </Badge>
-                                )}
-                                <Badge
-                                  tone={item.orderingStatus === 'established' ? 'success' : 'warning'}
-                                  mono
-                                >
-                                  {item.orderingStatus} order
-                                </Badge>
-                                <Badge tone="neutral" mono>
-                                  {formatCategoryLabel(ev.category)}
-                                </Badge>
-                                {hasAnomaly && (
-                                  <Badge tone="danger" mono>
-                                    CONFLICT
-                                  </Badge>
-                                )}
-                              </div>
-
-                              <p className="mt-1 text-xs font-semibold text-[#E6EAF0]">{ev.title}</p>
-
-                              {ev.description && (
-                                <p className="mt-0.5 text-[11.5px] text-[#98A4B9] line-clamp-2">
-                                  {ev.description}
-                                </p>
-                              )}
-
-                              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#738096]">
-                                {ev.location && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <MapPin className="h-3 w-3" />
-                                    {ev.location}
-                                  </span>
-                                )}
-                                {ev.associatedEntities.length > 0 && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <Users className="h-3 w-3" />
-                                    {ev.associatedEntities.map((e) => e.name).join(', ')}
-                                  </span>
-                                )}
-                                {ev.supportingEvidence.length > 0 && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <FileSearch className="h-3 w-3" />
-                                    {ev.supportingEvidence.length} evidence
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </Panel>
-              ))}
-
-              {/* Unanchored / Unknown Date Section */}
-              {reconstructed.unanchored.length > 0 && (
-                <Panel
-                  title={`Unanchored / Unknown Date Events (${reconstructed.unanchored.length})`}
-                  subtitle="Records lacking a parseable timestamp remain isolated here rather than placed on fabricated dates."
-                  noPadding
-                >
-                  <div className="divide-y divide-[#181F2B]">
-                    {reconstructed.unanchored.map((item) => (
-                      <div
-                        key={item.event.id}
-                        onClick={() => setSelectedEventId(item.event.id)}
-                        className={`px-4 py-3 transition-colors cursor-pointer ${
-                          selectedEventId === item.event.id ? 'bg-[#162033]' : 'hover:bg-[#121721]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Badge tone="warning" mono>
-                            UNKNOWN DATE
-                          </Badge>
-                          <span className="text-xs font-semibold text-[#E6EAF0]">
-                            {item.event.title}
-                          </span>
-                        </div>
-                        {item.event.rawDateText && (
-                          <p className="mt-1 font-mono text-[11px] text-[#8E9AB0]">
-                            Raw reference: "{item.event.rawDateText}"
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </Panel>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* Dedicated Event Inspector */}
-        {selectedItem && (
-          <div className="xl:col-span-5">
-            <Panel
-              title={selectedItem.event.title}
-              subtitle={`${formatCategoryLabel(selectedItem.event.category)} · Precision: ${formatCategoryLabel(selectedItem.event.timestampPrecision)}`}
-              actions={
-                <div className="flex items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Edit event"
-                    onClick={() => {
-                      setEditingEvent(selectedItem.event);
-                      setModalOpen(true);
-                    }}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Delete event"
-                    onClick={() => setDeletingEvent(selectedItem.event)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-[#EF8B94]" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Close event inspector"
-                    onClick={() => setSelectedEventId(null)}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              }
-            >
-              <div className="space-y-4 text-xs">
-                <div className="flex flex-wrap gap-1.5">
-                  <Badge
-                    tone={
-                      selectedItem.orderingStatus === 'established'
-                        ? 'success'
-                        : selectedItem.orderingStatus === 'estimated'
-                          ? 'warning'
-                          : 'neutral'
-                    }
-                    mono
-                  >
-                    {selectedItem.orderingStatus} ordering
-                  </Badge>
-                  <Badge tone="info" mono>
-                    Conf: {selectedItem.event.confidence}
-                  </Badge>
-                  <Badge tone="neutral" mono>
-                    Rel: {selectedItem.event.sourceReliability.replace('_', ' ')}
-                  </Badge>
-                </div>
-
-                <dl className="rounded-[5px] border border-[#1B2230] bg-[#0B0E13] p-3 space-y-2">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-[#728096]">Declared Timezone</dt>
-                    <dd className="font-mono text-[#E6EAF0]">
-                      {selectedItem.event.timezone === UNSPECIFIED_TIMEZONE
-                        ? 'Unspecified (not assumed UTC)'
-                        : selectedItem.event.timezone}
-                    </dd>
-                  </div>
-                  {selectedItem.bounds.anchorStartMs !== null && (
-                    <>
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[#728096]">Original TZ Start</dt>
-                        <dd className="font-mono text-[11px] text-[#DCE2EC]">
-                          {formatTemporalDisplay(
-                            selectedItem.bounds.anchorStartMs,
-                            selectedItem.event.timezone,
-                            selectedItem.event.timestampPrecision,
-                          )}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[#728096]">UTC Reference</dt>
-                        <dd className="font-mono text-[11px] text-[#98A4B9]">
-                          {formatTemporalDisplay(
-                            selectedItem.bounds.anchorStartMs,
-                            'UTC',
-                            selectedItem.event.timestampPrecision,
-                          )}
-                        </dd>
-                      </div>
-                    </>
-                  )}
-                  {selectedItem.bounds.isDuration && selectedItem.bounds.anchorEndMs !== null && (
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#728096]">End Timestamp</dt>
-                      <dd className="font-mono text-[11px] text-[#DCE2EC]">
-                        {formatTemporalDisplay(
-                          selectedItem.bounds.anchorEndMs,
-                          selectedItem.event.timezone,
-                          selectedItem.event.timestampPrecision,
-                        )}
-                      </dd>
-                    </div>
-                  )}
-                  {selectedItem.event.rawDateText && (
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#728096]">Raw Date Text</dt>
-                      <dd className="font-mono text-[11px] text-[#E8BC76]">
-                        {selectedItem.event.rawDateText}
-                      </dd>
-                    </div>
-                  )}
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-[#728096]">Location</dt>
-                    <dd className="text-[#DCE2EC]">{selectedItem.event.location || '—'}</dd>
-                  </div>
-                </dl>
-
-                {selectedItem.event.description && (
-                  <div>
-                    <p className="font-mono text-[10px] uppercase text-[#647084] mb-1">
-                      Description
-                    </p>
-                    <p className="leading-relaxed text-[#C2CCDC] whitespace-pre-wrap">
-                      {selectedItem.event.description}
-                    </p>
-                  </div>
-                )}
-
-                {selectedItem.event.notes && (
-                  <div>
-                    <p className="font-mono text-[10px] uppercase text-[#647084] mb-1">
-                      Analyst Notes
-                    </p>
-                    <p className="leading-relaxed text-[#AEB9CB] rounded-[4px] border border-[#1A212E] bg-[#0B0E13] p-2.5 whitespace-pre-wrap">
-                      {selectedItem.event.notes}
-                    </p>
-                  </div>
-                )}
-
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#647084] mb-1.5">
-                    Associated Entities ({selectedItem.event.associatedEntities.length})
-                  </p>
-                  {selectedItem.event.associatedEntities.length === 0 ? (
-                    <p className="text-[#6B778C]">None linked.</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedItem.event.associatedEntities.map((ent) => (
-                        <Badge key={ent.id} tone="violet">
-                          {ent.name}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#647084] mb-1.5">
-                    Supporting Evidence ({selectedItem.event.supportingEvidence.length})
-                  </p>
-                  {selectedItem.event.supportingEvidence.length === 0 ? (
-                    <p className="text-[#6B778C]">None linked.</p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {selectedItem.event.supportingEvidence.map((ev) => (
-                        <div
-                          key={ev.id}
-                          className="rounded-[4px] border border-[#1D2433] bg-[#0B0E13] px-2.5 py-1.5 flex items-center justify-between gap-2"
-                        >
-                          <span className="truncate text-[#E6EAF0]">{ev.title}</span>
-                          <Badge tone="neutral" mono>
-                            {formatCategoryLabel(ev.evidenceType)}
-                          </Badge>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </Panel>
-          </div>
-        )}
-      </div>
-
-      <EventFormModal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        investigationId={investigationId}
-        availableEntities={payload.availableEntities}
-        availableEvidence={payload.availableEvidence}
-        existing={editingEvent}
-        onSaved={(saved) => {
-          setSelectedEventId(saved.id);
-          void load();
-          onTimelineMutated?.();
-        }}
+      <SplitView
+ detailId={selectedId}
+        list={list}
+        detail={
+          selected ? (
+            <EventReader
+              key={selected.event.id}
+              item={selected}
+              caseId={investigationId}
+              zone={zone}
+              problems={timeline.anomalies.filter((a) => a.eventIds.includes(selected.event.id))}
+              onClose={() => select(null)}
+              onEdit={() => setForm({ existing: selected.event })}
+              onDelete={() => setDeleting(selected.event)}
+            />
+          ) : null
+        }
       />
-
-      <ConfirmDialog
-        open={Boolean(deletingEvent)}
-        onClose={() => setDeletingEvent(null)}
-        onConfirm={handleDelete}
-        loading={busyDelete}
-        title="Delete Timeline Event"
-        description="Permanently removes this event from the timeline. Linked entities and evidence items remain intact."
-        confirmLabel="Delete Event"
-      />
+      {dialogs}
     </div>
   );
 }

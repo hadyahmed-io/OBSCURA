@@ -48,6 +48,7 @@ import {
 } from '@obscura/shared';
 import type { LocalEvidenceStorage } from '@obscura/storage';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../errors/http-errors.js';
+import { containsPattern } from '../utils/sql.js';
 import type { AuditService } from './audit-service.js';
 
 type TransactionClient = Parameters<Parameters<ObscuraDatabase['db']['transaction']>[0]>[0];
@@ -70,7 +71,7 @@ export class InvestigationService {
 
   private assertOwnership(ownerId: string, userId: string): void {
     if (ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
   }
 
@@ -286,7 +287,7 @@ export class InvestigationService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const pattern = `%${query.search.trim()}%`;
+      const pattern = containsPattern(query.search);
       const taggedMatches = await db
         .select({ investigationId: investigationTags.investigationId })
         .from(investigationTags)
@@ -358,6 +359,17 @@ export class InvestigationService {
     };
   }
 
+  /** Every case the user owns, newest change first. */
+  async listAll(userId: string): Promise<InvestigationSummary[]> {
+    const rows = await this.database.db
+      .select({ inv: investigations, ownerName: users.displayName })
+      .from(investigations)
+      .innerJoin(users, eq(investigations.ownerId, users.id))
+      .where(eq(investigations.ownerId, userId))
+      .orderBy(desc(investigations.updatedAt));
+    return this.hydrateSummaries(rows);
+  }
+
   async create(userId: string, input: CreateInvestigationInput): Promise<InvestigationDetail> {
     const createdId = await this.database.db.transaction(async (tx) => {
       const [inserted] = await tx
@@ -416,7 +428,7 @@ export class InvestigationService {
       .limit(1);
 
     if (!row) {
-      throw new NotFoundError('Investigation not found.');
+      throw new NotFoundError('This case does not exist, or was deleted.');
     }
     this.assertOwnership(row.inv.ownerId, userId);
 
@@ -769,7 +781,7 @@ export class InvestigationService {
     const current = await this.getById(userId, investigationId);
     const existing = current.notes.find((n) => n.id === noteId);
     if (!existing) {
-      throw new NotFoundError('Investigation note not found.');
+      throw new NotFoundError('This note no longer exists.');
     }
 
     const updated = await this.database.db.transaction(async (tx) => {
@@ -835,7 +847,7 @@ export class InvestigationService {
     const current = await this.getById(userId, investigationId);
     const existing = current.notes.find((n) => n.id === noteId);
     if (!existing) {
-      throw new NotFoundError('Investigation note not found.');
+      throw new NotFoundError('This note no longer exists.');
     }
 
     await this.database.db.transaction(async (tx) => {
@@ -878,17 +890,7 @@ export class InvestigationService {
   ): Promise<CommandCenterSummary> {
     const db = this.database.db;
 
-    const allOwnedRows = await db
-      .select({
-        inv: investigations,
-        ownerName: users.displayName,
-      })
-      .from(investigations)
-      .innerJoin(users, eq(investigations.ownerId, users.id))
-      .where(eq(investigations.ownerId, userId))
-      .orderBy(desc(investigations.updatedAt));
-
-    const summaries = await this.hydrateSummaries(allOwnedRows);
+    const summaries = await this.listAll(userId);
 
     const activeInvestigations = summaries.filter((i) => i.status === 'active');
     const archivedInvestigations = summaries.filter((i) => i.status === 'archived');
@@ -947,7 +949,6 @@ export class InvestigationService {
       recentActivity: recentAudit.items,
       systemStatus: {
         databaseDriver: driver,
-        phase: 8,
         uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
       },
     };

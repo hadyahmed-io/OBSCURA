@@ -1,1016 +1,608 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Edit3,
-  FileSearch,
-  Info,
-  Play,
-  Plus,
-  Search,
-  ShieldAlert,
-  SlidersHorizontal,
-  Trash2,
-  X,
-  XCircle,
-} from 'lucide-react';
+import { ArrowLeft, Pencil, Plus, ScanSearch, Trash2, X } from 'lucide-react';
 import {
   formatCategoryLabel,
-  INCONSISTENCY_SEVERITIES,
-  INCONSISTENCY_STATUSES,
   type CustomAnalysisRuleRecord,
   type InconsistencyRecord,
   type InconsistencySeverity,
-  type InconsistencyStatus,
   type InvestigationAnalysisPayload,
 } from '@obscura/shared';
 import {
   Badge,
   Button,
+  Checkbox,
   ConfirmDialog,
   EmptyState,
-  Input,
+  Field,
   NoticeBanner,
   Panel,
+  SegmentedControl,
   Select,
   Textarea,
-  type SelectOption,
 } from '@obscura/ui';
-import { api, ApiClientError } from '../../api/client.js';
-import { formatRelativeTime, formatUtcTimestamp } from '../../lib/presenters.js';
-import { useToastStore } from '../../stores/ui-store.js';
+import { api } from '../../api/client.js';
+import { DECISION_LABELS, labelOptions } from '../../lib/labels.js';
+import { errorText, notifyDone, notifyFailed } from '../../lib/notify.js';
+import {
+  formatRelativeTime,
+  plural,
+  SEVERITY_LABELS,
+  severityTone,
+} from '../../lib/presenters.js';
+import { recordLink } from '../../lib/record-link.js';
+import { useParam } from '../../lib/use-param.js';
 import { useUndoStore } from '../../stores/undo-store.js';
-import { CustomRuleModal } from './CustomRuleModal.js';
+import { LoadError, LoadingLine } from '../CaseSection.js';
+import { EvidencePicker } from '../EvidencePicker.js';
+import { RecordRow, SearchBox, SplitView, Tabs } from '../RecordList.js';
+import { CustomRuleModal, describeRule } from './CustomRuleModal.js';
 
-interface AnalysisWorkspaceViewProps {
-  investigationId: string;
-  onAnalysisMutated?: () => void;
-}
+type Tab = 'open' | 'settled' | 'rules';
 
-type AnalysisSubTab = 'queue' | 'rules';
+const DECISIONS = labelOptions(DECISION_LABELS);
+const SEVERITY_ORDER: InconsistencySeverity[] = ['critical', 'high', 'medium', 'low'];
 
-function severityTone(sev: InconsistencySeverity): 'danger' | 'warning' | 'info' | 'neutral' {
-  switch (sev) {
-    case 'critical':
-    case 'high':
-      return 'danger';
-    case 'medium':
-      return 'warning';
-    case 'low':
-      return 'info';
-  }
-}
-
-function reviewStatusTone(status: InconsistencyStatus): 'warning' | 'success' | 'neutral' {
-  switch (status) {
-    case 'confirmed':
-      return 'success';
-    case 'dismissed':
-      return 'neutral';
-    default:
-      return 'warning';
-  }
-}
-
-export function AnalysisWorkspaceView({
-  investigationId,
-  onAnalysisMutated,
-}: AnalysisWorkspaceViewProps) {
-  const pushToast = useToastStore((s) => s.push);
+function ConflictReader({
+  conflict,
+  caseId,
+  data,
+  onClose,
+  onSaved,
+}: {
+  conflict: InconsistencyRecord;
+  caseId: string;
+  data: InvestigationAnalysisPayload;
+  onClose: () => void;
+  onSaved: (next: InconsistencyRecord) => void;
+}) {
   const pushUndo = useUndoStore((s) => s.push);
+  const [status, setStatus] = useState(conflict.status);
+  const [notes, setNotes] = useState(conflict.reviewNotes);
+  const [evidenceIds, setEvidenceIds] = useState(conflict.supportingEvidenceIds);
+  const [saving, setSaving] = useState(false);
 
-  const [payload, setPayload] = useState<InvestigationAnalysisPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [running, setRunning] = useState(false);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const before = {
+      status: conflict.status,
+      reviewNotes: conflict.reviewNotes,
+      supportingEvidenceIds: conflict.supportingEvidenceIds,
+    };
+    const after = { status, reviewNotes: notes, supportingEvidenceIds: evidenceIds };
+    setSaving(true);
+    try {
+      const saved = await api.analysis.reviewInconsistency(caseId, conflict.id, after);
+      pushUndo({
+        label: 'the decision on a conflict',
+        undo: async () => {
+          await api.analysis.reviewInconsistency(caseId, conflict.id, before);
+        },
+        redo: async () => {
+          await api.analysis.reviewInconsistency(caseId, conflict.id, after);
+        },
+      });
+      notifyDone('Decision saved');
+      onSaved(saved);
+    } catch (err) {
+      notifyFailed('The decision was not saved', err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <article>
+      <Button
+        variant="ghost"
+        size="xs"
+        className="mb-3 -ml-2 xl:hidden"
+        leftIcon={<ArrowLeft className="h-4 w-4" />}
+        onClick={onClose}
+      >
+        All conflicts
+      </Button>
+      <Panel>
+        <header className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 dir="auto" className="text-lg font-bold break-words">
+              {conflict.summary}
+            </h2>
+            <p className="mt-1 text-xs text-soft">
+              {conflict.ruleName}, found {formatRelativeTime(conflict.detectedAt)}
+            </p>
+          </div>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="-mt-1 -mr-1 hidden w-8 px-0 xl:inline-flex"
+            aria-label="Close"
+            title="Close"
+            onClick={onClose}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </header>
+
+        <div className="mt-4 space-y-6">
+          <p dir="auto" className="max-w-[70ch] text-sm">
+            {conflict.explanation}
+          </p>
+
+          {conflict.differingFields.map((diff, i) => (
+            <section key={i} aria-label={formatCategoryLabel(diff.field)}>
+              <h3 className="mb-1.5 text-sm font-semibold">{formatCategoryLabel(diff.field)}</h3>
+              <div className="grid overflow-hidden rounded-md border border-line sm:grid-cols-2">
+                {[
+                  [diff.recordALabel, diff.valueA],
+                  [diff.recordBLabel, diff.valueB],
+                ].map(([label, value], side) => (
+                  <div
+                    key={side}
+                    className={
+                      side === 1 ? 'border-t border-line p-3 sm:border-t-0 sm:border-l' : 'p-3'
+                    }
+                  >
+                    <p dir="auto" className="text-xs text-soft">
+                      {label}
+                    </p>
+                    <p dir="auto" className="mt-0.5 text-sm font-semibold break-words tabular-nums">
+                      {value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+
+          <section>
+            <h3 className="text-base font-semibold">Look at the records</h3>
+            <ul className="mt-1.5">
+              {conflict.affectedRecords.map((rec) => (
+                <li
+                  key={`${rec.recordType}-${rec.recordId}`}
+                  className="border-t border-line py-2 text-sm"
+                >
+                  <Link
+                    dir="auto"
+                    to={recordLink(rec.recordType, caseId, rec.recordId)}
+                    className="font-medium text-accent hover:underline"
+                  >
+                    {rec.label}
+                  </Link>
+                  {rec.sublabel && (
+                    <span className="ml-2 text-xs text-soft">
+                      {/^[a-z_]+$/.test(rec.sublabel)
+                        ? formatCategoryLabel(rec.sublabel)
+                        : rec.sublabel}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {conflict.falsePositiveConsiderations && (
+            <section>
+              <h3 className="text-base font-semibold">It may be harmless</h3>
+              <p className="mt-1 max-w-[70ch] text-sm text-soft">
+                {conflict.falsePositiveConsiderations}
+              </p>
+            </section>
+          )}
+
+          <form onSubmit={(e) => void save(e)} className="space-y-4 rounded-md bg-sunk p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-base font-semibold">Your decision</h3>
+              {conflict.reviewedAt && (
+                <p className="text-xs text-soft">
+                  Last changed by {conflict.reviewedByName ?? 'someone'}{' '}
+                  {formatRelativeTime(conflict.reviewedAt)}
+                </p>
+              )}
+            </div>
+            <SegmentedControl
+              ariaLabel="Your decision"
+              value={status}
+              options={DECISIONS}
+              onChange={setStatus}
+            />
+            <Field label="Why" htmlFor="conflict-notes">
+              <Textarea
+                id="conflict-notes"
+                rows={3}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </Field>
+            <details>
+              <summary className="text-sm font-medium">
+                {plural(evidenceIds.length, 'item')} of evidence linked
+              </summary>
+              <div className="mt-2">
+                <EvidencePicker
+                  evidence={data.availableEvidence}
+                  selected={evidenceIds}
+                  onChange={setEvidenceIds}
+                />
+              </div>
+            </details>
+            <Button type="submit" variant="primary" size="sm" loading={saving}>
+              Save decision
+            </Button>
+          </form>
+        </div>
+      </Panel>
+    </article>
+  );
+}
+
+function RulesTab({
+  data,
+  caseId,
+  onChanged,
+}: {
+  data: InvestigationAnalysisPayload;
+  caseId: string;
+  onChanged: () => Promise<void>;
+}) {
+  const [form, setForm] = useState<{ existing: CustomAnalysisRuleRecord | null } | null>(null);
+  const [deleting, setDeleting] = useState<CustomAnalysisRuleRecord | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const toggle = async (rule: CustomAnalysisRuleRecord, enabled: boolean) => {
+    setBusy(rule.id);
+    try {
+      await api.analysis.updateRule(caseId, rule.id, { enabled });
+      await onChanged();
+    } catch (err) {
+      notifyFailed('The rule was not changed', err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const remove = async () => {
+    if (!deleting) return;
+    setBusy(deleting.id);
+    try {
+      await api.analysis.deleteRule(caseId, deleting.id);
+      notifyDone('Rule deleted', deleting.name);
+      setDeleting(null);
+      await onChanged();
+    } catch (err) {
+      notifyFailed('The rule was not deleted', err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <section>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold">Your rules for this case</h2>
+          <Button
+            size="sm"
+            leftIcon={<Plus className="h-4 w-4" />}
+            onClick={() => setForm({ existing: null })}
+          >
+            Add a rule
+          </Button>
+        </div>
+        {data.customRules.length === 0 ? (
+          <p className="max-w-[65ch] text-sm text-soft">
+            None yet. Add one for something particular to this case, such as two reports that say
+            "sealed" and "unsealed" about the same container.
+          </p>
+        ) : (
+          <Panel noPadding>
+            <ul>
+              {data.customRules.map((rule) => (
+                <li
+                  key={rule.id}
+                  className="flex flex-wrap items-start gap-x-4 gap-y-2 border-t border-line px-4 py-3 first:border-t-0 sm:px-5"
+                >
+                  <div className="min-w-0 flex-[1_1_18rem]">
+                    <p dir="auto" className="text-sm font-medium">
+                      {rule.name}
+                    </p>
+                    <p dir="auto" className="text-xs text-soft">
+                      {describeRule(rule.ruleKind, rule.config)}
+                    </p>
+                    {rule.description !== describeRule(rule.ruleKind, rule.config) && (
+                      <p dir="auto" className="text-xs text-soft">
+                        {rule.description}
+                      </p>
+                    )}
+                  </div>
+                  <Badge tone={severityTone(rule.severity)}>{SEVERITY_LABELS[rule.severity]}</Badge>
+                  <Checkbox
+                    checked={rule.enabled}
+                    disabled={busy === rule.id}
+                    onChange={(on) => void toggle(rule, on)}
+                    label="In use"
+                  />
+                  <div className="-my-1 flex">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="w-8 px-0"
+                      aria-label={`Edit rule ${rule.name}`}
+                      onClick={() => setForm({ existing: rule })}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="w-8 px-0"
+                      aria-label={`Delete rule ${rule.name}`}
+                      onClick={() => setDeleting(rule)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
+      </section>
+
+      <section>
+        <h2 className="text-base font-semibold">Always checked</h2>
+        <Panel noPadding className="mt-2">
+          <ul>
+            {data.builtInRules.map((rule) => (
+              <li key={rule.id} className="border-t border-line px-4 py-3 first:border-t-0 sm:px-5">
+                <details>
+                  <summary className="text-sm font-medium">{rule.name}</summary>
+                  <div className="mt-1.5 max-w-[70ch] space-y-1.5 text-sm text-soft">
+                    <p>{rule.description}</p>
+                    <p>Needs: {rule.inputRequirements.join('. ')}.</p>
+                    <p>{rule.falsePositiveConsiderations}</p>
+                  </div>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      </section>
+
+      <CustomRuleModal
+        open={Boolean(form)}
+        onClose={() => setForm(null)}
+        investigationId={caseId}
+        existing={form?.existing}
+        onSaved={() => void onChanged()}
+      />
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        onClose={() => setDeleting(null)}
+        onConfirm={remove}
+        loading={busy === deleting?.id}
+        title={`Delete the rule "${deleting?.name ?? ''}"?`}
+        description="Conflicts you have already decided on stay. This cannot be undone."
+        confirmLabel="Delete rule"
+      />
+    </div>
+  );
+}
+
+export function AnalysisWorkspaceView({ investigationId }: { investigationId: string }) {
+  const [selectedId, select] = useParam('conflict');
+  const [data, setData] = useState<InvestigationAnalysisPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const [subTab, setSubTab] = useState<AnalysisSubTab>('queue');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
-  const [ruleFilter, setRuleFilter] = useState<string>('all');
-
-  // Selected inconsistency & review draft state
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draftStatus, setDraftStatus] = useState<InconsistencyStatus>('unresolved');
-  const [draftNotes, setDraftNotes] = useState('');
-  const [draftEvidenceIds, setDraftEvidenceIds] = useState<string[]>([]);
-  const [linkEvidencePick, setLinkEvidencePick] = useState('');
-  const [savingReview, setSavingReview] = useState(false);
-
-  // Custom rule modal & deletion
-  const [ruleModalOpen, setRuleModalOpen] = useState(false);
-  const [editingRule, setEditingRule] = useState<CustomAnalysisRuleRecord | null>(null);
-  const [deletingRule, setDeletingRule] = useState<CustomAnalysisRuleRecord | null>(null);
-  const [busyRule, setBusyRule] = useState(false);
+  const [tab, setTab] = useState<Tab>('open');
+  const [search, setSearch] = useState('');
+  const [severity, setSeverity] = useState('all');
+  const [rule, setRule] = useState('all');
+  const [running, setRunning] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
     try {
-      const res = await api.analysis.getInvestigation(investigationId);
-      setPayload(res);
-      setSelectedId((prev) => {
-        if (prev && res.inconsistencies.some((i) => i.id === prev)) return prev;
-        return res.inconsistencies[0]?.id ?? null;
-      });
+      setData(await api.analysis.getInvestigation(investigationId));
+      setError(null);
     } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : 'Unable to load analysis workspace.',
-      );
-    } finally {
-      setLoading(false);
+      setError(errorText(err));
     }
   }, [investigationId]);
 
   useEffect(() => {
     void load();
+    window.addEventListener('obscura:data-mutated', load);
+    return () => window.removeEventListener('obscura:data-mutated', load);
   }, [load]);
 
-  useEffect(() => {
-    const onMutated = () => void load();
-    window.addEventListener('obscura:data-mutated', onMutated);
-    return () => window.removeEventListener('obscura:data-mutated', onMutated);
-  }, [load]);
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (data?.inconsistencies ?? [])
+      .filter(
+        (c) =>
+          (tab === 'open') === (c.status === 'unresolved') &&
+          (severity === 'all' || c.severity === severity) &&
+          (rule === 'all' || c.ruleId === rule) &&
+          (!q ||
+            [c.summary, c.explanation, c.reviewNotes, ...c.affectedRecords.map((r) => r.label)]
+              .join(' ')
+              .toLowerCase()
+              .includes(q)),
+      )
+      .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
+  }, [data, rule, search, severity, tab]);
 
-  const selectedFinding = useMemo<InconsistencyRecord | null>(() => {
-    if (!payload || !selectedId) return null;
-    return payload.inconsistencies.find((i) => i.id === selectedId) ?? null;
-  }, [payload, selectedId]);
+  if (!data) {
+    return error ? (
+      <LoadError message={error} onRetry={() => void load()} />
+    ) : (
+      <LoadingLine>Loading conflicts</LoadingLine>
+    );
+  }
 
-  useEffect(() => {
-    if (!selectedFinding) return;
-    setDraftStatus(selectedFinding.status);
-    setDraftNotes(selectedFinding.reviewNotes);
-    setDraftEvidenceIds([...selectedFinding.supportingEvidenceIds]);
-    setLinkEvidencePick('');
-  }, [selectedFinding?.id, selectedFinding?.status, selectedFinding?.reviewNotes]);
-
-  const statusOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Review Statuses' },
-      ...INCONSISTENCY_STATUSES.map((s) => ({ value: s, label: formatCategoryLabel(s) })),
-    ],
-    [],
-  );
-
-  const severityOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Severities' },
-      ...INCONSISTENCY_SEVERITIES.map((s) => ({ value: s, label: formatCategoryLabel(s) })),
-    ],
-    [],
-  );
-
-  const ruleFilterOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = [{ value: 'all', label: 'All Detection Rules' }];
-    for (const r of payload?.builtInRules ?? []) {
-      opts.push({ value: r.id, label: r.name });
-    }
-    for (const cr of payload?.customRules ?? []) {
-      opts.push({ value: `custom.${cr.id}`, label: `Custom: ${cr.name}` });
-    }
-    return opts;
-  }, [payload?.builtInRules, payload?.customRules]);
-
-  const linkableEvidenceOptions = useMemo<SelectOption[]>(() => {
-    const linked = new Set(draftEvidenceIds);
-    const available = (payload?.availableEvidence ?? []).filter((e) => !linked.has(e.id));
-    return [
-      { value: '', label: available.length ? 'Select evidence to link…' : 'All case evidence linked' },
-      ...available.map((e) => ({
-        value: e.id,
-        label: `${e.title} (${formatCategoryLabel(e.evidenceType)})`,
-      })),
-    ];
-  }, [payload?.availableEvidence, draftEvidenceIds]);
-
-  const evidenceById = useMemo(() => {
-    const map = new Map<string, InvestigationAnalysisPayload['availableEvidence'][number]>();
-    for (const ev of payload?.availableEvidence ?? []) map.set(ev.id, ev);
-    return map;
-  }, [payload?.availableEvidence]);
-
-  const filteredInconsistencies = useMemo(() => {
-    if (!payload) return [];
-    const needle = searchQuery.trim().toLowerCase();
-    return payload.inconsistencies.filter((item) => {
-      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
-      if (severityFilter !== 'all' && item.severity !== severityFilter) return false;
-      if (ruleFilter !== 'all' && item.ruleId !== ruleFilter) return false;
-      if (needle) {
-        const hay = [
-          item.summary,
-          item.explanation,
-          item.ruleName,
-          item.reviewNotes,
-          ...item.affectedRecords.map((r) => r.label),
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(needle)) return false;
-      }
-      return true;
-    });
-  }, [payload, statusFilter, severityFilter, ruleFilter, searchQuery]);
-
-  const stats = useMemo(() => {
-    const list = payload?.inconsistencies ?? [];
-    return {
-      total: list.length,
-      unresolved: list.filter((i) => i.status === 'unresolved').length,
-      confirmed: list.filter((i) => i.status === 'confirmed').length,
-      dismissed: list.filter((i) => i.status === 'dismissed').length,
-      highCritical: list.filter((i) => i.severity === 'high' || i.severity === 'critical').length,
-      activeRules:
-        (payload?.builtInRules.length ?? 0) +
-        (payload?.customRules.filter((r) => r.enabled).length ?? 0),
-    };
-  }, [payload]);
-
-  const handleRunAnalysis = async () => {
+  const run = async () => {
     setRunning(true);
+    setOutcome(null);
     try {
       const res = await api.analysis.run(investigationId);
       await load();
-      onAnalysisMutated?.();
-      pushToast({
-        tone: res.totalDetected > 0 ? 'warning' : 'success',
-        title: `Contradiction scan complete (${res.durationMs}ms)`,
-        description: `${res.rulesEvaluated} built-in + ${res.customRulesEvaluated} custom rules checked · ${res.totalDetected} discrepancy(ies) found (${res.newlyCreated} new, ${res.preservedReviewed} reviewed preserved).`,
-      });
+      setOutcome(
+        res.newlyCreated > 0
+          ? `${plural(res.newlyCreated, 'new conflict')} found.`
+          : 'Checked. Nothing new was found.',
+      );
+      setTab('open');
     } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Analysis scan failed',
-        description: err instanceof ApiClientError ? err.message : 'Unable to execute scan.',
-      });
+      notifyFailed('The check did not finish', err);
     } finally {
       setRunning(false);
     }
   };
 
-  const handleSaveReview = async () => {
-    if (!selectedFinding) return;
-    const prevReview = {
-      status: selectedFinding.status,
-      reviewNotes: selectedFinding.reviewNotes,
-      supportingEvidenceIds: [...selectedFinding.supportingEvidenceIds],
-    };
-    const nextReview = {
-      status: draftStatus,
-      reviewNotes: draftNotes,
-      supportingEvidenceIds: [...draftEvidenceIds],
-    };
-    const targetId = selectedFinding.id;
-    const targetSummary = selectedFinding.summary;
+  const open = data.inconsistencies.filter((c) => c.status === 'unresolved').length;
+  const settled = data.inconsistencies.length - open;
+  const selected = data.inconsistencies.find((c) => c.id === selectedId);
+  const runButton = (
+    <Button
+      variant="primary"
+      leftIcon={<ScanSearch className="h-4 w-4" />}
+      loading={running}
+      onClick={() => void run()}
+    >
+      Check for conflicts
+    </Button>
+  );
 
-    setSavingReview(true);
-    try {
-      const updated = await api.analysis.reviewInconsistency(
-        investigationId,
-        targetId,
-        nextReview,
-      );
-      pushUndo({
-        label: `Review discrepancy "${targetSummary.slice(0, 40)}"`,
-        undo: async () => {
-          await api.analysis.reviewInconsistency(investigationId, targetId, prevReview);
-        },
-        redo: async () => {
-          await api.analysis.reviewInconsistency(investigationId, targetId, nextReview);
-        },
-      });
-      setPayload((prev) =>
-        prev
-          ? {
-              ...prev,
-              inconsistencies: prev.inconsistencies.map((item) =>
-                item.id === updated.id ? updated : item,
-              ),
-            }
-          : prev,
-      );
-      onAnalysisMutated?.();
-      pushToast({
-        tone: 'success',
-        title: `Discrepancy marked ${formatCategoryLabel(updated.status)}`,
-        description: 'Analyst review decision recorded in audit history.',
-      });
-    } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Unable to save review',
-        description: err instanceof ApiClientError ? err.message : 'Request failed.',
-      });
-    } finally {
-      setSavingReview(false);
-    }
-  };
-
-  const handleToggleRule = async (rule: CustomAnalysisRuleRecord) => {
-    setBusyRule(true);
-    try {
-      await api.analysis.updateRule(investigationId, rule.id, { enabled: !rule.enabled });
-      await load();
-      pushToast({
-        tone: 'info',
-        title: rule.enabled ? 'Custom rule disabled' : 'Custom rule enabled',
-        description: rule.name,
-      });
-    } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Failed to update rule',
-        description: err instanceof ApiClientError ? err.message : 'Request failed.',
-      });
-    } finally {
-      setBusyRule(false);
-    }
-  };
-
-  const handleDeleteRule = async () => {
-    if (!deletingRule) return;
-    setBusyRule(true);
-    try {
-      await api.analysis.deleteRule(investigationId, deletingRule.id);
-      setDeletingRule(null);
-      await load();
-      pushToast({ tone: 'warning', title: 'Custom rule deleted' });
-    } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Unable to delete rule',
-        description: err instanceof ApiClientError ? err.message : 'Request failed.',
-      });
-    } finally {
-      setBusyRule(false);
-    }
-  };
-
-  if (loading && !payload) {
-    return (
-      <Panel>
-        <p className="text-xs text-[#738096]">Loading contradiction analysis workspace…</p>
-      </Panel>
-    );
-  }
-
-  if (error || !payload) {
-    return (
-      <Panel>
-        <p className="text-xs text-[#F39AA2]">{error ?? 'Analysis workspace unavailable.'}</p>
-      </Panel>
-    );
-  }
-
-  const recordDestination = (rec: InconsistencyRecord['affectedRecords'][number]): string => {
-    switch (rec.recordType) {
-      case 'entity':
-        return `/graph?investigationId=${investigationId}&focus=${rec.recordId}`;
-      case 'event':
-        return `/timeline?investigationId=${investigationId}`;
-      case 'evidence':
-        return `/evidence?investigationId=${investigationId}`;
-      case 'relationship':
-        return `/graph?investigationId=${investigationId}`;
-      default:
-        return `/investigations/${investigationId}`;
-    }
-  };
+  const list = (
+    <div className="space-y-4">
+      {shown.length > 0 ? (
+        <Panel noPadding>
+          <ul>
+            {shown.map((c) => (
+              <RecordRow
+                key={c.id}
+                selected={c.id === selectedId}
+                onSelect={() => select(c.id)}
+                title={c.summary}
+                meta={c.ruleName}
+                badges={
+                  <>
+                    <Badge tone={severityTone(c.severity)}>{SEVERITY_LABELS[c.severity]}</Badge>
+                    {c.status !== 'unresolved' && (
+                      <Badge>{DECISION_LABELS[c.status]}</Badge>
+                    )}
+                  </>
+                }
+              />
+            ))}
+          </ul>
+        </Panel>
+      ) : (
+        <p className="py-8 text-sm text-soft">
+          {search || severity !== 'all' || rule !== 'all'
+            ? 'No conflict fits these filters.'
+            : tab === 'open'
+              ? 'Everything found so far is settled.'
+              : 'Nothing has been settled yet.'}
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-4">
-      <NoticeBanner
-        tone="warning"
-        title="Automated Discrepancy Signals — Human Triage Required"
-        icon={<AlertTriangle className="h-4 w-4" />}
-      >
-        Deterministic rules surface potential date, location, attribute, hash, and relationship
-        conflicts for investigator review. A flagged discrepancy never proves that either source
-        record is false. Confirmed or dismissed verdicts are preserved across future analysis runs.
-      </NoticeBanner>
-
-      {/* Unified Signal Strip */}
-      <section
-        aria-label="Analysis signal summary"
-        className="rounded-[8px] border border-[#222B3B] bg-[#131821] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.3)]"
-      >
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-[#1E2634]">
-          {[
-            { label: 'Total Findings', val: stats.total, cls: 'text-[#F1F3F6]' },
-            {
-              label: 'Unresolved',
-              val: stats.unresolved,
-              cls: stats.unresolved > 0 ? 'text-[#F0C479]' : 'text-[#98A6BC]',
-            },
-            { label: 'Confirmed', val: stats.confirmed, cls: 'text-[#6FD6B2]' },
-            { label: 'Dismissed (FP)', val: stats.dismissed, cls: 'text-[#B4C0D2]' },
-            {
-              label: 'High / Critical',
-              val: stats.highCritical,
-              cls: stats.highCritical > 0 ? 'text-[#F3969E]' : 'text-[#98A6BC]',
-            },
-            { label: 'Active Rules', val: stats.activeRules, cls: 'text-[#98BDF8]' },
-          ].map((cell) => (
-            <div key={cell.label} className="px-3.5 py-3">
-              <p className="text-[11px] font-medium text-[#8B98AE]">{cell.label}</p>
-              <p className={`mt-1 font-mono text-xl font-semibold tabular-nums ${cell.cls}`}>
-                {cell.val}
-              </p>
-            </div>
-          ))}
+      {error && <LoadError message={error} onRetry={() => void load()} />}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-72 flex-1">
+          <Tabs
+            label="Conflicts"
+            panelId="conflicts-panel"
+            value={tab}
+            onChange={(next) => {
+              setTab(next);
+              if (selectedId) select(null);
+            }}
+            tabs={[
+              ['open', `To settle (${open})`],
+              ['settled', `Settled (${settled})`],
+              ['rules', 'Rules'],
+            ]}
+          />
         </div>
-      </section>
+        {runButton}
+      </div>
+      {outcome && (
+        <NoticeBanner tone="info" role="status">
+          {outcome}
+        </NoticeBanner>
+      )}
 
-      {/* Control & Sub-View Toolbar */}
-      <Panel>
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSubTab('queue')}
-                className={`inline-flex items-center gap-1.5 rounded-[5px] px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  subTab === 'queue'
-                    ? 'bg-[#172234] text-[#E6EAF0] border border-[#2C3B55]'
-                    : 'text-[#8B97AB] hover:text-[#DCE2EC] border border-transparent'
-                }`}
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                <span>Discrepancy Review Queue ({payload.inconsistencies.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab('rules')}
-                className={`inline-flex items-center gap-1.5 rounded-[5px] px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  subTab === 'rules'
-                    ? 'bg-[#172234] text-[#E6EAF0] border border-[#2C3B55]'
-                    : 'text-[#8B97AB] hover:text-[#DCE2EC] border border-transparent'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>
-                  Detection Rules ({payload.builtInRules.length} built-in · {payload.customRules.length}{' '}
-                  custom)
-                </span>
-              </button>
+      <div id="conflicts-panel" role="tabpanel" aria-labelledby={`conflicts-panel-${tab}`}>
+        {tab === 'rules' ? (
+          <RulesTab data={data} caseId={investigationId} onChanged={load} />
+        ) : data.inconsistencies.length === 0 ? (
+          <Panel>
+            <EmptyState
+              icon={<ScanSearch className="h-5 w-5" />}
+              title="No conflicts found"
+              description="Obscura compares dates, places, names, details and files across the whole case. Check again after adding more."
+            />
+          </Panel>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-2 sm:grid-cols-3">
+              <SearchBox label="Find a conflict" value={search} onChange={setSearch} />
+              <Select
+                aria-label="How serious"
+                value={severity}
+                options={[
+                  { value: 'all', label: 'Serious or not' },
+                  ...labelOptions(SEVERITY_LABELS),
+                ]}
+                onChange={setSeverity}
+              />
+              <Select
+                aria-label="Rule"
+                value={rule}
+                options={[
+                  { value: 'all', label: 'Any rule' },
+                  ...data.builtInRules.map((r) => ({ value: r.id, label: r.name })),
+                  ...data.customRules.map((r) => ({ value: `custom.${r.id}`, label: r.name })),
+                ]}
+                onChange={setRule}
+              />
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon={<Plus className="h-3.5 w-3.5" />}
-                onClick={() => {
-                  setEditingRule(null);
-                  setRuleModalOpen(true);
-                }}
-              >
-                New Custom Rule
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                leftIcon={<Play className="h-3.5 w-3.5" />}
-                loading={running}
-                onClick={() => void handleRunAnalysis()}
-              >
-                Run Contradiction Analysis
-              </Button>
-            </div>
+            <SplitView
+ detailId={selectedId}
+              list={list}
+              detail={
+                selected ? (
+                  <ConflictReader
+                    // A saved or undone decision starts the form afresh.
+                    key={`${selected.id}|${selected.status}|${selected.reviewNotes}`}
+                    conflict={selected}
+                    caseId={investigationId}
+                    data={data}
+                    onClose={() => select(null)}
+                    onSaved={(next) =>
+                      setData((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              inconsistencies: prev.inconsistencies.map((c) =>
+                                c.id === next.id ? next : c,
+                              ),
+                            }
+                          : prev,
+                      )
+                    }
+                  />
+                ) : null
+              }
+            />
           </div>
-
-          {subTab === 'queue' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              <div className="relative">
-                <Search className="h-3.5 w-3.5 text-[#667387] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter findings, records, or notes…"
-                  className="pl-8"
-                />
-              </div>
-              <Select
-                aria-label="Filter by review status"
-                value={statusFilter}
-                options={statusOptions}
-                onChange={setStatusFilter}
-              />
-              <Select
-                aria-label="Filter by severity"
-                value={severityFilter}
-                options={severityOptions}
-                onChange={setSeverityFilter}
-              />
-              <Select
-                aria-label="Filter by detection rule"
-                value={ruleFilter}
-                options={ruleFilterOptions}
-                onChange={setRuleFilter}
-              />
-            </div>
-          )}
-        </div>
-      </Panel>
-
-      {/* SUB-TAB 1: DISCREPANCY REVIEW QUEUE */}
-      {subTab === 'queue' && (
-        <>
-          {filteredInconsistencies.length === 0 ? (
-            <Panel>
-              <EmptyState
-                icon={<ShieldAlert className="h-5 w-5" />}
-                title={
-                  payload.inconsistencies.length === 0
-                    ? 'No discrepancies recorded yet'
-                    : 'No discrepancies match current filters'
-                }
-                description={
-                  payload.inconsistencies.length === 0
-                    ? 'Run Contradiction Analysis to evaluate all built-in deterministic rules and custom investigator rules against this investigation.'
-                    : 'Adjust status, severity, or rule filters to view other findings.'
-                }
-                action={
-                  payload.inconsistencies.length === 0 ? (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      leftIcon={<Play className="h-3.5 w-3.5" />}
-                      loading={running}
-                      onClick={() => void handleRunAnalysis()}
-                    >
-                      Run Contradiction Analysis
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </Panel>
-          ) : (
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-              {/* Left: Queue List */}
-              <div className="xl:col-span-5 space-y-2">
-                {filteredInconsistencies.map((item) => {
-                  const isSelected = selectedFinding?.id === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setSelectedId(item.id)}
-                      className={`w-full text-left rounded-[6px] border p-3.5 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'border-[#5B8DEF] bg-[#131C2C]'
-                          : 'border-[#1E2532] bg-[#0E1116] hover:border-[#2B374D] hover:bg-[#121721]'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge tone={severityTone(item.severity)} mono>
-                            {item.severity}
-                          </Badge>
-                          <Badge tone={reviewStatusTone(item.status)} mono>
-                            {item.status}
-                          </Badge>
-                        </div>
-                        <span className="font-mono text-[10px] text-[#667387]">
-                          {formatRelativeTime(item.detectedAt)}
-                        </span>
-                      </div>
-
-                      <p className="mt-2 text-xs font-semibold text-[#E6EAF0] leading-snug">
-                        {item.summary}
-                      </p>
-
-                      <p className="mt-1 font-mono text-[10.5px] text-[#7D8BA1] truncate">
-                        {item.ruleName}
-                      </p>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-3 text-[10.5px] text-[#738096]">
-                        <span>{item.affectedRecords.length} record(s)</span>
-                        <span>{item.differingFields.length} differing field(s)</span>
-                        <span>{item.supportingEvidence.length} evidence citation(s)</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Right: Explainable Discrepancy Inspector & Analyst Triage */}
-              {selectedFinding && (
-                <div className="xl:col-span-7">
-                  <Panel
-                    title={selectedFinding.summary}
-                    subtitle={`Rule: ${selectedFinding.ruleName} (${selectedFinding.ruleId}) · Detected ${formatUtcTimestamp(selectedFinding.detectedAt)}`}
-                  >
-                    <div className="space-y-4 text-xs">
-                      {/* Epistemic Disclaimer */}
-                      <div className="rounded-[5px] border border-[#243149] bg-[#101725] px-3 py-2 flex items-start gap-2 text-[11px] text-[#A4B4CD]">
-                        <Info className="h-3.5 w-3.5 text-[#5B8DEF] shrink-0 mt-0.5" />
-                        <span>
-                          Deterministic analytical discrepancy requiring investigator review. OBSCURA
-                          never converts flagged conflicts into automated determinations of fact.
-                        </span>
-                      </div>
-
-                      {/* 1. Why the system flagged this */}
-                      <div>
-                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#647084] mb-1">
-                          Why Flagged
-                        </p>
-                        <p className="leading-relaxed text-[#D0D8E5]">
-                          {selectedFinding.explanation}
-                        </p>
-                      </div>
-
-                      {/* 2. Side-by-side Differing Fields Table */}
-                      {selectedFinding.differingFields.length > 0 && (
-                        <div>
-                          <p className="font-mono text-[10px] uppercase tracking-wider text-[#647084] mb-1.5">
-                            Differing Fields ({selectedFinding.differingFields.length})
-                          </p>
-                          <div className="overflow-x-auto rounded-[5px] border border-[#1E2532]">
-                            <table className="w-full text-left border-collapse">
-                              <thead>
-                                <tr className="border-b border-[#1A202C] bg-[#0B0E13] font-mono text-[10px] uppercase text-[#667387]">
-                                  <th className="py-2 px-3 font-medium">Field</th>
-                                  <th className="py-2 px-3 font-medium">Record A</th>
-                                  <th className="py-2 px-3 font-medium">Record B</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-[#171D28]">
-                                {selectedFinding.differingFields.map((diff, idx) => (
-                                  <tr key={idx} className="bg-[#0D1016]">
-                                    <td className="py-2 px-3 font-mono text-[11px] text-[#8CB2F8] whitespace-nowrap">
-                                      {diff.field}
-                                    </td>
-                                    <td className="py-2 px-3">
-                                      <span className="block text-[10px] text-[#738096]">
-                                        {diff.recordALabel}
-                                      </span>
-                                      <span className="font-mono text-[11px] text-[#E6EAF0]">
-                                        {diff.valueA}
-                                      </span>
-                                    </td>
-                                    <td className="py-2 px-3">
-                                      <span className="block text-[10px] text-[#738096]">
-                                        {diff.recordBLabel}
-                                      </span>
-                                      <span className="font-mono text-[11px] text-[#F3B0B6]">
-                                        {diff.valueB}
-                                      </span>
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 3. Involved Records */}
-                      <div>
-                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#647084] mb-1.5">
-                          Involved Records ({selectedFinding.affectedRecords.length})
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          {selectedFinding.affectedRecords.map((rec) => (
-                            <Link
-                              key={`${rec.recordType}-${rec.recordId}`}
-                              to={recordDestination(rec)}
-                              className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#232D40] bg-[#0B0E13] px-2.5 py-1.5 hover:border-[#5B8DEF] transition-colors"
-                            >
-                              <Badge tone="info" mono>
-                                {rec.recordType}
-                              </Badge>
-                              <span className="font-medium text-[#E6EAF0]">{rec.label}</span>
-                              {rec.sublabel && (
-                                <span className="text-[10.5px] text-[#738096]">
-                                  ({rec.sublabel})
-                                </span>
-                              )}
-                            </Link>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* 4. False-Positive Considerations */}
-                      {selectedFinding.falsePositiveConsiderations && (
-                        <div className="rounded-[5px] border border-[#D99B43]/30 bg-[#D99B43]/[0.06] p-3">
-                          <div className="flex items-center gap-1.5 text-[#E8BC76] font-mono text-[10px] uppercase tracking-wider">
-                            <AlertTriangle className="h-3.5 w-3.5" />
-                            <span>False-Positive Considerations</span>
-                          </div>
-                          <p className="mt-1 text-[11.5px] leading-relaxed text-[#CFC3AE]">
-                            {selectedFinding.falsePositiveConsiderations}
-                          </p>
-                        </div>
-                      )}
-
-                      {/* 5. Supporting Evidence + Link Related Evidence */}
-                      <div className="space-y-2 border-t border-[#1A202C] pt-3">
-                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#647084]">
-                          Supporting Evidence Citations ({draftEvidenceIds.length})
-                        </p>
-
-                        {draftEvidenceIds.length === 0 ? (
-                          <p className="text-[11px] text-[#6B778C]">
-                            No evidence records linked yet. Attach supporting or clarifying sources
-                            below.
-                          </p>
-                        ) : (
-                          <div className="space-y-1.5">
-                            {draftEvidenceIds.map((evId) => {
-                              const ev =
-                                evidenceById.get(evId) ??
-                                selectedFinding.supportingEvidence.find((e) => e.id === evId);
-                              return (
-                                <div
-                                  key={evId}
-                                  className="flex items-center justify-between gap-2 rounded-[4px] border border-[#1E2532] bg-[#0B0E13] px-2.5 py-1.5"
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <FileSearch className="h-3.5 w-3.5 text-[#8CB2F8] shrink-0" />
-                                    <span className="truncate text-[#E6EAF0]">
-                                      {ev?.title ?? evId}
-                                    </span>
-                                    {ev && (
-                                      <Badge tone="neutral" mono>
-                                        {formatCategoryLabel(ev.evidenceType)}
-                                      </Badge>
-                                    )}
-                                  </div>
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove evidence ${ev?.title ?? evId}`}
-                                    onClick={() =>
-                                      setDraftEvidenceIds((prev) => prev.filter((id) => id !== evId))
-                                    }
-                                    className="rounded p-1 text-[#738096] hover:text-[#EF8B94] cursor-pointer"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <div className="flex items-center gap-2">
-                          <div className="flex-1">
-                            <Select
-                              aria-label="Link related evidence to discrepancy"
-                              value={linkEvidencePick}
-                              options={linkableEvidenceOptions}
-                              onChange={setLinkEvidencePick}
-                            />
-                          </div>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={!linkEvidencePick}
-                            onClick={() => {
-                              if (!linkEvidencePick) return;
-                              setDraftEvidenceIds((prev) =>
-                                prev.includes(linkEvidencePick) ? prev : [...prev, linkEvidencePick],
-                              );
-                              setLinkEvidencePick('');
-                            }}
-                          >
-                            Link Evidence
-                          </Button>
-                        </div>
-                      </div>
-
-                      {/* 6. Investigator Triage & Review Form */}
-                      <div className="space-y-3 border-t border-[#1A202C] pt-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="font-mono text-[10px] uppercase tracking-wider text-[#647084]">
-                            Investigator Assessment &amp; Triage
-                          </p>
-                          {selectedFinding.reviewedAt && (
-                            <span className="font-mono text-[10.5px] text-[#7D8BA1]">
-                              Reviewed by {selectedFinding.reviewedByName ?? 'Investigator'} ·{' '}
-                              {formatRelativeTime(selectedFinding.reviewedAt)}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setDraftStatus('confirmed')}
-                            className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                              draftStatus === 'confirmed'
-                                ? 'border-[#3FA87B] bg-[#3FA87B]/15 text-[#7AD8AE]'
-                                : 'border-[#232D40] bg-[#0B0E13] text-[#8E9AB0] hover:border-[#3FA87B]/50'
-                            }`}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>Confirm Discrepancy</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDraftStatus('dismissed')}
-                            className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                              draftStatus === 'dismissed'
-                                ? 'border-[#647084] bg-[#647084]/20 text-[#E6EAF0]'
-                                : 'border-[#232D40] bg-[#0B0E13] text-[#8E9AB0] hover:border-[#647084]/60'
-                            }`}
-                          >
-                            <XCircle className="h-3.5 w-3.5" />
-                            <span>Dismiss False Positive</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDraftStatus('unresolved')}
-                            className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                              draftStatus === 'unresolved'
-                                ? 'border-[#D99B43] bg-[#D99B43]/15 text-[#E8BC76]'
-                                : 'border-[#232D40] bg-[#0B0E13] text-[#8E9AB0] hover:border-[#D99B43]/50'
-                            }`}
-                          >
-                            <AlertTriangle className="h-3.5 w-3.5" />
-                            <span>Mark Unresolved</span>
-                          </button>
-                        </div>
-
-                        <Textarea
-                          aria-label="Analyst review explanation"
-                          rows={3}
-                          value={draftNotes}
-                          onChange={(e) => setDraftNotes(e.target.value)}
-                          placeholder="Record your analytical rationale, verification steps, or why this discrepancy was confirmed or dismissed…"
-                        />
-
-                        <div className="flex justify-end">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            loading={savingReview}
-                            onClick={() => void handleSaveReview()}
-                          >
-                            Save Review Decision
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  </Panel>
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      )}
-
-      {/* SUB-TAB 2: BUILT-IN & CUSTOM DETECTION RULES */}
-      {subTab === 'rules' && (
-        <div className="space-y-4">
-          <Panel
-            title={`Investigator-Defined Custom Rules (${payload.customRules.length})`}
-            subtitle="Structured declarative rules scoped to this investigation. Re-run analysis after editing rules."
-            actions={
-              <Button
-                variant="primary"
-                size="xs"
-                leftIcon={<Plus className="h-3.5 w-3.5" />}
-                onClick={() => {
-                  setEditingRule(null);
-                  setRuleModalOpen(true);
-                }}
-              >
-                Create Custom Rule
-              </Button>
-            }
-          >
-            {payload.customRules.length === 0 ? (
-              <EmptyState
-                icon={<SlidersHorizontal className="h-5 w-5" />}
-                title="No custom rules defined"
-                description="Create case-specific rules to check required entity attributes, competing claim keywords, or expected incident date windows."
-              />
-            ) : (
-              <div className="space-y-2.5">
-                {payload.customRules.map((rule) => (
-                  <div
-                    key={rule.id}
-                    className="rounded-[5px] border border-[#1E2532] bg-[#0B0E13] p-3.5 flex flex-wrap items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-[#E6EAF0]">{rule.name}</span>
-                        <Badge tone={severityTone(rule.severity)} mono>
-                          {rule.severity}
-                        </Badge>
-                        <Badge tone={rule.enabled ? 'success' : 'neutral'} mono>
-                          {rule.enabled ? 'enabled' : 'disabled'}
-                        </Badge>
-                        <Badge tone="violet" mono>
-                          {formatCategoryLabel(rule.ruleKind)}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-[#9AA7BC]">{rule.description}</p>
-                      <p className="font-mono text-[10.5px] text-[#6D7A90]">
-                        Config: {JSON.stringify(rule.config)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={busyRule}
-                        onClick={() => void handleToggleRule(rule)}
-                      >
-                        {rule.enabled ? 'Disable' : 'Enable'}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        aria-label={`Edit rule ${rule.name}`}
-                        onClick={() => {
-                          setEditingRule(rule);
-                          setRuleModalOpen(true);
-                        }}
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        aria-label={`Delete rule ${rule.name}`}
-                        onClick={() => setDeletingRule(rule)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-[#EF8B94]" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title={`Built-In Deterministic Rules (${payload.builtInRules.length})`}
-            subtitle="Auditable core contradiction engine rules in @obscura/core/contradiction-engine."
-          >
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {payload.builtInRules.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="rounded-[5px] border border-[#1E2532] bg-[#0B0E13] p-3.5 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#E6EAF0]">{rule.name}</span>
-                    <div className="flex items-center gap-1.5">
-                      <Badge tone={severityTone(rule.defaultSeverity)} mono>
-                        {rule.defaultSeverity}
-                      </Badge>
-                      <Badge tone="neutral" mono>
-                        {formatCategoryLabel(rule.category)}
-                      </Badge>
-                    </div>
-                  </div>
-                  <p className="font-mono text-[10px] text-[#667387]">{rule.id}</p>
-                  <p className="text-[11.5px] leading-relaxed text-[#A3AFC2]">{rule.description}</p>
-                  <div>
-                    <p className="font-mono text-[9.5px] uppercase text-[#647084]">
-                      Input Requirements
-                    </p>
-                    <ul className="mt-1 list-disc list-inside text-[11px] text-[#8E9AB0] space-y-0.5">
-                      {rule.inputRequirements.map((req, idx) => (
-                        <li key={idx}>{req}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <p className="text-[11px] text-[#C5B38D] border-t border-[#181F2C] pt-2">
-                    <strong className="font-medium text-[#E8BC76]">FP note:</strong>{' '}
-                    {rule.falsePositiveConsiderations}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </Panel>
-        </div>
-      )}
-
-      <CustomRuleModal
-        open={ruleModalOpen}
-        onClose={() => setRuleModalOpen(false)}
-        investigationId={investigationId}
-        existing={editingRule}
-        onSaved={() => void load()}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deletingRule)}
-        onClose={() => setDeletingRule(null)}
-        onConfirm={handleDeleteRule}
-        loading={busyRule}
-        title="Delete Custom Detection Rule"
-        description={`Remove custom rule "${deletingRule?.name ?? ''}" from this investigation? Previously confirmed findings will remain in the audit log.`}
-        confirmLabel="Delete Rule"
-      />
+        )}
+      </div>
     </div>
   );
 }

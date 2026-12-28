@@ -1,99 +1,102 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { formatActionLabel, type AuditActionType, type AuditEventRecord } from '@obscura/shared';
-import { Badge } from '@obscura/ui';
-import { formatRelativeTime, formatUtcTimestamp } from '../lib/presenters.js';
+import { formatCategoryLabel, type AuditEventRecord } from '@obscura/shared';
+import { ACTION_LABELS, formatLocalTimestamp, formatRelativeTime } from '../lib/presenters.js';
 
-function provenanceBadge(actionType: AuditActionType): {
-  label: string;
-  tone: 'success' | 'violet' | 'warning' | 'neutral';
-} {
-  if (actionType.startsWith('evidence.')) {
-    return { label: 'Source / Evidence', tone: 'success' };
-  }
-  if (
-    actionType.startsWith('hypothesis.') ||
-    actionType.startsWith('note.') ||
-    actionType.startsWith('inconsistency.') ||
-    actionType.startsWith('analysis.') ||
-    actionType.startsWith('rule.')
-  ) {
-    return { label: 'Analyst Interpretation', tone: 'violet' };
-  }
-  if (actionType.startsWith('auth.')) {
-    return { label: 'Auth / Session', tone: 'warning' };
-  }
-  return { label: 'Case Record', tone: 'neutral' };
+function readable(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'empty';
+  if (Array.isArray(value)) return value.length === 0 ? 'none' : value.map(readable).join(', ');
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
 }
 
-export function AuditEventRow({ event }: { event: AuditEventRecord }) {
+/** One line of history. Opening it shows each saved field, before and after. */
+export function AuditEventRow({
+  event,
+  showCase = true,
+}: {
+  event: AuditEventRecord;
+  showCase?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
-  const hasSnapshot = Boolean(event.beforeState || event.afterState);
-  const changedFields = Array.isArray(event.metadata?.changedFields)
-    ? (event.metadata.changedFields as string[])
-    : [];
-  const prov = provenanceBadge(event.actionType);
+  const before = event.beforeState ?? {};
+  const after = event.afterState ?? {};
+  const fields = Array.from(new Set([...Object.keys(before), ...Object.keys(after)]));
+  const hasDetails = fields.length > 0;
+
+  const line = (
+    <>
+      <span className="mt-0.5 h-4 w-4 shrink-0 text-faint">
+        {hasDetails &&
+          (expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="font-semibold text-ink">
+          {ACTION_LABELS[event.actionType] ?? formatCategoryLabel(event.actionType)}
+        </span>
+        <span className="block truncate text-soft">
+          {event.actorName ?? 'Obscura'}
+          {showCase && event.investigationTitle && (
+            <>
+              {' in '}
+              <bdi>{event.investigationTitle}</bdi>
+            </>
+          )}
+        </span>
+      </span>
+      <time
+        dateTime={event.createdAt}
+        title={formatLocalTimestamp(event.createdAt)}
+        className="shrink-0 tabular-nums text-soft"
+      >
+        {formatRelativeTime(event.createdAt)}
+      </time>
+    </>
+  );
+  const rowClass = 'row-pad flex w-full items-start gap-2.5 px-4 text-left text-xs sm:px-5';
 
   return (
-    <div className="border-b border-[#1D2534] last:border-b-0">
-      <div className="flex items-start gap-3 px-4 py-3 hover:bg-[#171E2B]/80 transition-colors">
+    <div className="border-t border-line first:border-t-0">
+      {hasDetails ? (
         <button
           type="button"
-          disabled={!hasSnapshot}
+          aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          aria-label={expanded ? 'Collapse audit details' : 'Expand audit details'}
-          className="mt-0.5 rounded p-0.5 text-[#7D8BA1] hover:bg-[#222B3B] hover:text-[#F1F3F6] disabled:opacity-25 cursor-pointer disabled:cursor-default transition-colors"
+          className={`${rowClass} transition-colors hover:bg-ground`}
         >
-          {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          {line}
         </button>
+      ) : (
+        <div className={rowClass}>{line}</div>
+      )}
 
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="info">{formatActionLabel(event.actionType)}</Badge>
-            <Badge tone={prov.tone} dot>
-              {prov.label}
-            </Badge>
-            {event.investigationTitle && (
-              <span dir="auto" className="text-xs font-medium text-[#E4EAF3] truncate">
-                {event.investigationTitle}
-              </span>
-            )}
-            {changedFields.length > 0 && (
-              <span className="font-mono text-[11px] text-[#8E9BB0]">
-                changed: {changedFields.join(', ')}
-              </span>
-            )}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-[#8492A8]">
-            <span>Actor: {event.actorName ?? 'System'}</span>
-            <span className="font-mono text-[11px] text-[#7D8BA1]">
-              {event.targetType}:{event.targetId.slice(0, 8)}
-            </span>
-          </div>
-        </div>
-
-        <div className="shrink-0 text-right">
-          <p className="text-[11.5px] text-[#B4C0D2]">{formatRelativeTime(event.createdAt)}</p>
-          <p className="font-mono text-[10.5px] text-[#76849B] tabular-nums">
-            {formatUtcTimestamp(event.createdAt)}
-          </p>
-        </div>
-      </div>
-
-      {expanded && hasSnapshot && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-[#0D1118] border-t border-[#1E2635] px-10 py-3.5">
-          <div>
-            <p className="text-[11px] font-medium text-[#8E9BB0] mb-1.5">Before State</p>
-            <pre className="rounded-[6px] border border-[#222B3B] bg-[#11161F] p-2.5 font-mono text-[11px] text-[#A9B5C8] overflow-x-auto max-h-48">
-              {event.beforeState ? JSON.stringify(event.beforeState, null, 2) : 'null'}
-            </pre>
-          </div>
-          <div>
-            <p className="text-[11px] font-medium text-[#8E9BB0] mb-1.5">After State</p>
-            <pre className="rounded-[6px] border border-[#222B3B] bg-[#11161F] p-2.5 font-mono text-[11px] text-[#D2DCF0] overflow-x-auto max-h-48">
-              {event.afterState ? JSON.stringify(event.afterState, null, 2) : 'null'}
-            </pre>
-          </div>
+      {expanded && (
+        <div className="overflow-x-auto bg-ground px-4 py-3 sm:pl-12">
+          <p className="mb-2 text-2xs text-soft">{formatLocalTimestamp(event.createdAt)}</p>
+          <table className="w-full min-w-96 text-left text-xs">
+            <thead className="text-soft">
+              <tr>
+                <th className="w-1/4 py-1 pr-4 font-medium">Field</th>
+                <th className="py-1 pr-4 font-medium">Before</th>
+                <th className="py-1 font-medium">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fields.map((field) => (
+                <tr key={field} className="border-t border-line align-top">
+                  <th className="py-1.5 pr-4 font-medium">
+                    {formatCategoryLabel(field.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase())}
+                  </th>
+                  <td dir="auto" className="py-1.5 pr-4 break-words text-soft">
+                    {field in before ? readable(before[field]) : ''}
+                  </td>
+                  <td dir="auto" className="py-1.5 break-words">
+                    {field in after ? readable(after[field]) : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </div>

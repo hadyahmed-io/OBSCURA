@@ -71,9 +71,9 @@ export class AnalysisService {
       .where(eq(investigations.id, investigationId))
       .limit(1);
 
-    if (!inv) throw new NotFoundError('Investigation not found.');
+    if (!inv) throw new NotFoundError('This case does not exist, or was deleted.');
     if (inv.ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
     return { id: inv.id, title: inv.title };
   }
@@ -114,7 +114,7 @@ export class AnalysisService {
     }
 
     const hydrated: InconsistencyRecord[] = rows.map(({ inc, investigationTitle, reviewedByName }) => {
-      const evIds = inc.supportingEvidenceIds ?? [];
+      const evIds = (inc.supportingEvidenceIds ?? []).filter((id) => evidenceMap.has(id));
       return {
         id: inc.id,
         investigationId: inc.investigationId,
@@ -566,7 +566,7 @@ export class AnalysisService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundError('Inconsistency record not found.');
+      throw new NotFoundError('This conflict no longer exists. Check for conflicts again.');
     }
 
     let nextEvidenceIds = existing.supportingEvidenceIds ?? [];
@@ -581,7 +581,7 @@ export class AnalysisService {
           );
         if (validRows.length !== uniqueIds.length) {
           throw new BadRequestError(
-            'All linked evidence IDs must belong to this investigation.',
+            'Some of this evidence is not in this case.',
           );
         }
       }
@@ -717,7 +717,7 @@ export class AnalysisService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundError('Custom analysis rule not found.');
+      throw new NotFoundError('This rule no longer exists.');
     }
 
     const updated = await db.transaction(async (tx) => {
@@ -780,7 +780,7 @@ export class AnalysisService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundError('Custom analysis rule not found.');
+      throw new NotFoundError('This rule no longer exists.');
     }
 
     await db.transaction(async (tx) => {

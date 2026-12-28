@@ -21,6 +21,7 @@ import {
   type ListAuditQuery,
   type PaginatedResult,
 } from '@obscura/shared';
+import { containsPattern } from '../utils/sql.js';
 
 type DbExecutor = Pick<ObscuraDatabase['db'], 'insert'>;
 
@@ -81,7 +82,7 @@ export class AuditService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const pattern = `%${query.search.trim()}%`;
+      const pattern = containsPattern(query.search);
       conditions.push(
         or(
           ilike(auditEvents.actionType, pattern),

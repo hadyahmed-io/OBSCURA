@@ -39,6 +39,7 @@ import {
   type UpdateTimelineEventInput,
 } from '@obscura/shared';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../errors/http-errors.js';
+import { containsPattern, dropEventReferences } from '../utils/sql.js';
 import type { AuditService } from './audit-service.js';
 
 export class TimelineService {
@@ -54,10 +55,10 @@ export class TimelineService {
       .where(eq(investigations.id, investigationId))
       .limit(1);
     if (!inv) {
-      throw new NotFoundError('Investigation not found.');
+      throw new NotFoundError('This case does not exist, or was deleted.');
     }
     if (inv.ownerId !== userId) {
-      throw new ForbiddenError('You do not have access to this investigation.');
+      throw new ForbiddenError('You cannot open this case.');
     }
     return inv;
   }
@@ -149,12 +150,12 @@ export class TimelineService {
     );
 
     return rows.map(({ evt, investigationTitle }) => {
-      const entIds = Array.from(new Set(evt.associatedEntityIds ?? []));
+      const entIds = Array.from(new Set(evt.associatedEntityIds ?? [])).filter((id) => entMap.has(id));
       const evIdSet = new Set<string>([
         ...(evt.supportingEvidenceIds ?? []),
         ...(joinedEvByEvent.get(evt.id) ?? []),
       ]);
-      const evIds = Array.from(evIdSet);
+      const evIds = Array.from(evIdSet).filter((id) => evMap.has(id));
 
       return {
         id: evt.id,
@@ -200,7 +201,7 @@ export class TimelineService {
         .from(entities)
         .where(and(eq(entities.investigationId, investigationId), inArray(entities.id, uniqueEnt)));
       if (found.length !== uniqueEnt.length) {
-        throw new BadRequestError('All associated entities must belong to this investigation.');
+        throw new BadRequestError('Some of these people or things are not in this case.');
       }
     }
     if (evidenceIds.length > 0) {
@@ -210,7 +211,7 @@ export class TimelineService {
         .from(evidence)
         .where(and(eq(evidence.investigationId, investigationId), inArray(evidence.id, uniqueEv)));
       if (found.length !== uniqueEv.length) {
-        throw new BadRequestError('All supporting evidence items must belong to this investigation.');
+        throw new BadRequestError('Some of this evidence is not in this case.');
       }
     }
   }
@@ -255,7 +256,7 @@ export class TimelineService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const pattern = `%${query.search.trim()}%`;
+      const pattern = containsPattern(query.search);
       conditions.push(
         or(
           ilike(events.title, pattern),
@@ -458,7 +459,7 @@ export class TimelineService {
       .limit(1);
 
     if (!row) {
-      throw new NotFoundError('Timeline event not found.');
+      throw new NotFoundError('This event no longer exists.');
     }
 
     const [record] = await this.hydrateEvents([row]);
@@ -601,6 +602,7 @@ export class TimelineService {
     const current = await this.getEventById(userId, investigationId, eventId);
 
     await this.database.db.transaction(async (tx) => {
+      await dropEventReferences(tx, investigationId, eventId);
       await tx
         .delete(events)
         .where(and(eq(events.id, eventId), eq(events.investigationId, investigationId)));

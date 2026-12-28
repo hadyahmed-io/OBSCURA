@@ -169,6 +169,8 @@ export function buildInvestigationReport(
   for (const ent of input.entities) entityNames[ent.id] = ent.name;
   const reconstructed = reconstructTimeline(input.events, { entityNames, displayTimeZone: 'UTC' });
 
+  const titleOf = (id: string) => input.events.find((e) => e.id === id)?.title ?? 'an event';
+
   const timelineEntries: ReportTimelineEntry[] = [
     ...reconstructed.anchored,
     ...reconstructed.unanchored,
@@ -178,8 +180,8 @@ export function buildInvestigationReport(
       item.bounds.anchorStartMs !== null
         ? formatTemporalDisplay(item.bounds.anchorStartMs, ev.timezone, ev.timestampPrecision)
         : ev.rawDateText
-          ? `Unanchored (${ev.rawDateText})`
-          : 'Unanchored / Unknown Date';
+          ? `No exact date ("${ev.rawDateText}")`
+          : 'No date';
     return {
       id: ev.id,
       title: ev.title,
@@ -285,7 +287,7 @@ export function buildInvestigationReport(
       unresolvedQuestions.push({
         source: 'inconsistency',
         sourceTitle: inc.ruleName,
-        question: `Unresolved discrepancy requiring analyst triage: ${inc.summary}`,
+        question: inc.summary,
       });
     }
   }
@@ -293,9 +295,9 @@ export function buildInvestigationReport(
     unresolvedQuestions.push({
       source: 'timeline',
       sourceTitle: item.event.title,
-      question: `Unanchored event lacks a parseable timestamp${
-        item.event.rawDateText ? ` (raw reference: "${item.event.rawDateText}")` : ''
-      }.`,
+      question: `When did this happen?${
+        item.event.rawDateText ? ` The source only says "${item.event.rawDateText}".` : ''
+      }`,
     });
   }
 
@@ -305,9 +307,9 @@ export function buildInvestigationReport(
     generatedAt,
     generatedBy: { ...input.generatedBy },
     epistemicClassificationNotice:
-      'This report explicitly separates sourced evidence records, deterministic analytical findings, and investigator interpretations/hypotheses. Automated discrepancy checks and graph metrics assist human review and do not establish legal or factual proof.',
+      'This report keeps three things apart: what the sources say, what Obscura found by comparing them, and what the people working on the case think. A conflict or a connection found automatically is a reason to look closer, not proof.',
     fictionalDemoNotice: inv.isDemo
-      ? 'FICTIONAL DEMONSTRATION CASE: All individuals, organizations, vessels, accounts, locations, and evidence records in this report are entirely fictional and exist solely to demonstrate OBSCURA capabilities.'
+      ? 'This is a made-up example. Every person, company, vessel, account, place and document in it is invented.'
       : null,
     summary: {
       investigationId: inv.id,
@@ -335,8 +337,8 @@ export function buildInvestigationReport(
       },
     },
     scopeAndObjectives: {
-      description: inv.description || 'No case description recorded.',
-      objectives: inv.objectives || 'No explicit investigative objectives recorded.',
+      description: inv.description || 'No description yet.',
+      objectives: inv.objectives || 'No goals written down yet.',
     },
     sourcedRecords: {
       evidenceInventory,
@@ -347,9 +349,10 @@ export function buildInvestigationReport(
         unanchoredCount: reconstructed.unanchored.length,
         establishedOrderCount: reconstructed.stats.establishedOrderCount,
         estimatedOrderCount: reconstructed.stats.estimatedOrderCount,
-        anomalySummaries: reconstructed.anomalies.map((a) => `${a.kind}: ${a.summary}`),
+        anomalySummaries: reconstructed.anomalies.map((a) => a.summary),
         gapSummaries: reconstructed.gaps.map(
-          (g) => `Gap of ${(g.durationMs / (3600 * 1000)).toFixed(1)} hours`,
+          (g) =>
+            `Nothing is known between "${titleOf(g.beforeEventId)}" and "${titleOf(g.afterEventId)}"`,
         ),
         events: timelineEntries,
       },
@@ -366,7 +369,7 @@ export function buildInvestigationReport(
           betweenness: e.betweennessCentrality,
         })),
         epistemicNote:
-          'Graph centrality and visual proximity measure recorded network structure only and do not independently prove real-world coordination or culpability.',
+          'Having many connections in this case does not mean having had a part in what happened.',
       },
       inconsistencies: inconsistencyEntries,
     },
@@ -392,11 +395,11 @@ export function buildInvestigationReport(
       })),
     },
     methodologyAndLimitations: [
-      'Evidence Integrity: SHA-256 cryptographic digests verify byte-for-byte content equivalence against imported artifacts. Matching hashes do not independently prove document origin, chain of custody prior to import, or substantive truth.',
-      'Temporal Reconstruction: Explicit IANA timezones are preserved. Records with unspecified timezones are expanded with [-14h, +12h] uncertainty bounds rather than silently assumed to be UTC. Established order is distinguished from estimated/uncertain order.',
-      'Relationship Graph: Centrality (degree and Brandes betweenness) reflects only analyst-recorded edges inside this case. Absence of an edge does not prove absence of a relationship, and visual proximity implies no evidentiary link.',
-      'Contradiction Detection: Findings are generated deterministically by transparent, auditable rules and investigator-defined templates. Every finding includes false-positive guidance and requires human confirmation or dismissal.',
-      'Competing Hypotheses: Hypotheses are evaluated using structural diagnosticity (Analysis of Competing Hypotheses). OBSCURA deliberately avoids fabricating statistical confidence percentages where no validated probabilistic model exists.',
+      'Files: the checksum (SHA-256) of a file shows whether it is still exactly what was added to the case. It does not show who made it, what happened to it before, or whether what it says is true.',
+      'Times: each time keeps the time zone of its source. Where the time zone is not known, every zone in the world is considered possible, so the order of nearby events can be uncertain. It is marked where that is so.',
+      'Connections: only connections someone recorded are shown. That none is recorded between two people does not mean there was none.',
+      'Conflicts: found by fixed rules that compare the records. The same records always give the same result. A person decides whether each one is real.',
+      'Theories: the evidence for and against each theory was judged by the people working on the case. Obscura does not work out how likely a theory is.',
     ],
   };
 }

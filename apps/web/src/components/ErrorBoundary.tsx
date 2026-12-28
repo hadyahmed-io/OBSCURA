@@ -1,54 +1,45 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Button } from '@obscura/ui';
 
-interface Props {
-  children: ReactNode;
-}
-
 interface State {
-  hasError: boolean;
-  errorMessage: string;
+  error: Error | null;
 }
 
-export class ErrorBoundary extends Component<Props, State> {
-  override state: State = { hasError: false, errorMessage: '' };
+export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
+  override state: State = { error: null };
 
   static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, errorMessage: error.message || 'Unexpected rendering error.' };
+    return { error };
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('[OBSCURA ErrorBoundary]', error, info.componentStack);
+    console.error('Obscura stopped drawing this page', error, info.componentStack);
   }
 
   override render() {
-    if (this.state.hasError) {
-      return (
-        <div className="min-h-screen bg-[#090B0E] text-[#E6EAF0] flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-[6px] border border-[#DC5B66]/40 bg-[#0E1116] p-6">
-            <p className="font-mono text-[11px] uppercase tracking-wider text-[#EF8B94]">
-              Runtime Boundary Triggered
-            </p>
-            <h1 className="mt-2 text-base font-semibold">The workspace encountered an error</h1>
-            <p className="mt-2 text-xs leading-relaxed text-[#98A3B5]">
-              {this.state.errorMessage}
-            </p>
-            <div className="mt-5 flex gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  this.setState({ hasError: false, errorMessage: '' });
-                  window.location.href = '/';
-                }}
-              >
-                Return to Command Center
-              </Button>
-            </div>
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-ground p-6 text-ink">
+        <div role="alert" className="w-full max-w-lg">
+          <h1 className="text-xl font-bold">This page stopped working</h1>
+          <p className="mt-2 text-sm text-soft">
+            Everything you saved is safe on the server. Load the page again, or go back to the start
+            if it keeps happening.
+          </p>
+          <div className="mt-5 flex gap-2">
+            <Button variant="primary" onClick={() => window.location.reload()}>
+              Load again
+            </Button>
+            <Button onClick={() => window.location.assign('/')}>Go to the start</Button>
           </div>
+          <details className="mt-6 text-xs text-soft">
+            <summary>Technical details</summary>
+            <pre className="mt-2 overflow-x-auto rounded-md bg-sunk p-3 whitespace-pre-wrap">
+              {this.state.error.message || String(this.state.error)}
+            </pre>
+          </details>
         </div>
-      );
-    }
-    return this.props.children;
+      </div>
+    );
   }
 }

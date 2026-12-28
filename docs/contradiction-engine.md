@@ -38,7 +38,7 @@ To prevent untrusted script execution (Section 9 security boundary), investigato
 1. `entity_attribute_conflict`: Flag entities sharing `matchAttribute` whose `compareAttribute` values conflict.
 2. `entity_missing_attribute`: Flag entities of a selected type missing a required attribute key.
 3. `event_date_window_conflict`: Flag events outside `[minDate, maxDate]` or lacking supporting evidence citations.
-4. `keyword_cooccurrence_conflict`: Flag pairs of evidence/events/notes mentioning a subject keyword alongside opposing claim terms (`termA` vs `termB`).
+4. `keyword_cooccurrence_conflict`: Flag pairs of evidence/events/notes mentioning a subject keyword alongside opposing claim terms (`termA` vs `termB`). Whole words are compared, so "sealed" is not found inside "unsealed".
 
 ---
 

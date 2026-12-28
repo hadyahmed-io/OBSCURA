@@ -1,130 +1,106 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '../lib/cn.js';
 import { Button } from './Button.js';
 import { Field, Input } from './FormControls.js';
+import { CloseIcon } from './icons.js';
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-export type ModalAccent = 'crimson' | 'teal' | 'violet' | 'amber' | 'blue';
 
 export interface ModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
   subtitle?: string;
-  eyebrow?: string;
   icon?: ReactNode;
-  accent?: ModalAccent;
   maxWidthClass?: string;
+  /** Ask before Escape, the close button or a click outside throws typed text away. */
+  protectInput?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   footerHint?: ReactNode;
 }
-
-const ACCENT_STYLES: Record<
-  ModalAccent,
-  { bar: string; iconWrap: string; eyebrow: string }
-> = {
-  crimson: {
-    bar: 'bg-gradient-to-r from-[#C6283D] via-[#C6283D]/70 to-transparent',
-    iconWrap: 'border-[#4D1E28] bg-[#1C0E13] text-[#E64D62]',
-    eyebrow: 'text-[#DF5367]',
-  },
-  teal: {
-    bar: 'bg-gradient-to-r from-[#35B99A] via-[#35B99A]/65 to-transparent',
-    iconWrap: 'border-[#1E473D] bg-[#0D1E1A] text-[#45C9AA]',
-    eyebrow: 'text-[#45C9AA]',
-  },
-  violet: {
-    bar: 'bg-gradient-to-r from-[#9874D9] via-[#9874D9]/65 to-transparent',
-    iconWrap: 'border-[#3C2D5B] bg-[#161124] text-[#B595EC]',
-    eyebrow: 'text-[#B595EC]',
-  },
-  amber: {
-    bar: 'bg-gradient-to-r from-[#D9A34B] via-[#D9A34B]/65 to-transparent',
-    iconWrap: 'border-[#4D3B1D] bg-[#1C160C] text-[#E6B865]',
-    eyebrow: 'text-[#E6B865]',
-  },
-  blue: {
-    bar: 'bg-gradient-to-r from-[#658DDB] via-[#658DDB]/65 to-transparent',
-    iconWrap: 'border-[#273859] bg-[#101829] text-[#84A7EA]',
-    eyebrow: 'text-[#84A7EA]',
-  },
-};
 
 export function Modal({
   open,
   onClose,
   title,
   subtitle,
-  eyebrow,
   icon,
-  accent = 'crimson',
   maxWidthClass = 'max-w-xl',
+  protectInput = true,
   children,
   footer,
   footerHint,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const typedRef = useRef(false);
+  const [askDiscard, setAskDiscard] = useState(false);
+  const titleId = useId();
+
+  const requestClose = () => {
+    if (protectInput && typedRef.current) setAskDiscard(true);
+    else onClose();
+  };
+  // Read through a ref so a new callback from the parent does not restart focus handling.
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
 
   useEffect(() => {
     if (!open) return;
-    previousFocusRef.current =
+    typedRef.current = false;
+    setAskDiscard(false);
+    const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const timer = window.setTimeout(() => {
       const root = dialogRef.current;
-      if (!root) return;
-      if (!root.contains(document.activeElement)) {
-        const firstFocusable = root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-        (firstFocusable ?? root).focus();
-      }
+      if (!root || root.contains(document.activeElement)) return;
+      const field = bodyRef.current?.querySelector<HTMLElement>(
+        'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [role="combobox"]',
+      );
+      (field ?? root).focus();
     }, 0);
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // An open list or menu inside the dialog has already dealt with this key.
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape') {
-        onClose();
+        requestCloseRef.current();
         return;
       }
-      if (event.key === 'Tab' && dialogRef.current) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((el) => el.offsetParent !== null);
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('keydown', onKeyDown);
-      if (previousFocusRef.current && document.contains(previousFocusRef.current)) {
-        previousFocusRef.current.focus();
-      }
+      if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  const accentStyle = ACCENT_STYLES[accent];
-
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#020306]/78 p-0 sm:p-4 backdrop-blur-[6px]"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[rgb(4_20_36/0.62)] sm:items-center sm:p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
@@ -132,89 +108,69 @@ export function Modal({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        onInput={() => {
+          typedRef.current = true;
+        }}
         className={cn(
-          'obscura-modal-animate relative flex max-h-[94dvh] sm:max-h-[90vh] w-full flex-col rounded-t-[12px] sm:rounded-[11px] border border-[#282E3D] bg-[#0D1017] shadow-[0_32px_88px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.03)] overflow-hidden focus:outline-none',
+          'animate-dialog flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-xl bg-surface text-ink shadow-pop focus:outline-none sm:max-h-[90vh] sm:rounded-xl',
           maxWidthClass,
         )}
       >
-        {/* Top architectural classification accent hairline */}
-        <span
-          aria-hidden="true"
-          className={cn('pointer-events-none absolute inset-x-0 top-0 h-[2px]', accentStyle.bar)}
-        />
-
-        {/* Dossier Modal Header */}
-        <header className="relative flex shrink-0 items-start justify-between gap-4 border-b border-[#1E2330] bg-[#090B10] px-5 sm:px-6 py-4">
-          <div className="flex items-start gap-3.5 min-w-0">
+        <header className="flex shrink-0 items-start justify-between gap-4 px-5 pt-5 pb-4 sm:px-6">
+          <div className="flex min-w-0 items-start gap-3">
             {icon && (
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]',
-                  accentStyle.iconWrap,
-                )}
-              >
+              <span aria-hidden="true" className="mt-1 shrink-0 text-accent">
                 {icon}
-              </div>
+              </span>
             )}
             <div className="min-w-0">
-              {eyebrow && (
-                <div className="flex items-center gap-1.5 mb-1">
-                  <span aria-hidden="true" className="h-[1.5px] w-3 rounded-full bg-current opacity-80" />
-                  <span
-                    className={cn(
-                      'font-mono text-[9.5px] font-medium uppercase tracking-[0.16em]',
-                      accentStyle.eyebrow,
-                    )}
-                  >
-                    {eyebrow}
-                  </span>
-                </div>
-              )}
-              <h2 className="text-[16px] font-semibold text-[#ECEFF5] leading-snug tracking-[-0.015em]">
+              <h2 id={titleId} dir="auto" className="text-lg font-bold">
                 {title}
               </h2>
-              {subtitle && (
-                <p className="mt-0.5 text-xs text-[#8D95A5] leading-relaxed">{subtitle}</p>
-              )}
+              {subtitle && <p className="mt-1 max-w-[65ch] text-xs text-soft">{subtitle}</p>}
             </div>
           </div>
-
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            title="Close (Esc)"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] border border-[#222836] bg-[#121620] text-[#8E96A6] hover:border-[#4D2430] hover:bg-[#1B1217] hover:text-[#F1F3F6] transition-colors cursor-pointer"
+            onClick={requestClose}
+            aria-label="Close"
+            className="-mt-1 -mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-soft transition-colors hover:bg-raised hover:text-ink"
           >
-            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
-              <path
-                d="M4 4l8 8M12 4l-8 8"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
-            </svg>
+            <CloseIcon className="h-4 w-4" />
           </button>
         </header>
 
-        {/* Scrollable Workspace Body */}
-        <div className="obscura-menu-scroll flex-1 overflow-y-auto px-5 sm:px-6 py-5 bg-[#0C0F16]">
+        <div ref={bodyRef} className="flex-1 overflow-y-auto border-t border-line px-5 py-5 sm:px-6">
           {children}
         </div>
 
-        {/* Proportioned Footer */}
-        {footer && (
-          <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#1E2330] bg-[#080A0F] px-5 sm:px-6 py-3.5">
-            <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono text-[#6F788B]">
-              {footerHint ?? <span>ESC to cancel</span>}
+        {askDiscard ? (
+          <footer
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-3 bg-warn-wash px-5 py-3.5 sm:px-6"
+          >
+            <p className="text-xs font-semibold text-warn">Close without saving what you typed?</p>
+            <div className="flex items-center gap-2">
+              <Button size="sm" autoFocus onClick={() => setAskDiscard(false)}>
+                Keep editing
+              </Button>
+              <Button size="sm" variant="danger" onClick={onClose}>
+                Discard
+              </Button>
             </div>
-            <div className="flex items-center justify-end gap-2.5 ml-auto">{footer}</div>
           </footer>
+        ) : (
+          footer && (
+            <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-ground px-5 py-3.5 sm:px-6">
+              <div className="min-w-0 text-xs text-soft">{footerHint}</div>
+              <div className="ml-auto flex items-center justify-end gap-2.5">{footer}</div>
+            </footer>
+          )
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -242,46 +198,20 @@ export function ConfirmDialog({
   loading = false,
 }: ConfirmDialogProps) {
   const [typed, setTyped] = useState('');
-  const [matchError, setMatchError] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!open) {
-      setTyped('');
-      setMatchError(undefined);
-    }
+    if (!open) setTyped('');
   }, [open]);
 
   const canConfirm = !requireTypedMatch || typed.trim() === requireTypedMatch.trim();
-
-  const handleConfirm = () => {
-    if (requireTypedMatch && typed.trim() !== requireTypedMatch.trim()) {
-      setMatchError('Entered text does not match the exact investigation title.');
-      return;
-    }
-    void onConfirm(typed.trim());
-  };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={title}
-      eyebrow={variant === 'danger' ? 'DESTRUCTIVE SAFEGUARD' : 'CONFIRMATION REQUIRED'}
-      accent={variant === 'danger' ? 'crimson' : 'amber'}
-      icon={
-        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" className="h-4.5 w-4.5">
-          <path
-            d="M10 3.2L17.6 16.4H2.4L10 3.2Z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-          <path d="M10 8V11.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          <circle cx="10" cy="14.2" r="0.9" fill="currentColor" />
-        </svg>
-      }
+      protectInput={false}
       maxWidthClass="max-w-md"
-      footerHint={<span>Action recorded in audit trail</span>}
       footer={
         <>
           <Button variant="ghost" size="sm" onClick={onClose} disabled={loading}>
@@ -292,7 +222,7 @@ export function ConfirmDialog({
             size="sm"
             loading={loading}
             disabled={!canConfirm}
-            onClick={handleConfirm}
+            onClick={() => void onConfirm(typed.trim())}
           >
             {confirmLabel}
           </Button>
@@ -300,33 +230,24 @@ export function ConfirmDialog({
       }
     >
       <div className="space-y-4">
-        <p className="text-[13px] leading-relaxed text-[#B2BAC8]">{description}</p>
+        <p className="text-sm leading-relaxed text-soft">{description}</p>
         {requireTypedMatch && (
-          <div className="rounded-[8px] border border-[#3E1D26] bg-[#160B0F] p-3.5 space-y-2.5">
-            <p className="text-xs text-[#C6B4B9] leading-relaxed">
-              Type{' '}
-              <span
-                dir="auto"
-                className="font-mono text-[#F5D3D8] bg-[#241016] px-1.5 py-0.5 rounded-[4px] border border-[#562432] select-all"
-              >
+          <>
+            <p className="text-xs text-soft">
+              To confirm, type{' '}
+              <strong dir="auto" className="text-ink select-all">
                 {requireTypedMatch}
-              </span>{' '}
-              to unlock deletion:
+              </strong>
             </p>
-            <Field label="Confirmation Title" htmlFor="confirm-typed-match" error={matchError}>
+            <Field label="Title" htmlFor="confirm-typed-match">
               <Input
                 id="confirm-typed-match"
                 value={typed}
-                invalid={Boolean(matchError)}
-                onChange={(e) => {
-                  setTyped(e.target.value);
-                  if (matchError) setMatchError(undefined);
-                }}
-                placeholder={requireTypedMatch}
-                autoFocus
+                onChange={(e) => setTyped(e.target.value)}
+                autoComplete="off"
               />
             </Field>
-          </div>
+          </>
         )}
       </div>
     </Modal>

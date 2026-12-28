@@ -1,8 +1,7 @@
 import type { HTMLAttributes, ReactNode } from 'react';
 import { cn } from '../lib/cn.js';
 
-export type PanelVariant = 'default' | 'elevated' | 'inset';
-export type PanelAccent = 'none' | 'crimson' | 'teal' | 'violet' | 'blue';
+export type PanelVariant = 'default' | 'inset';
 
 export interface PanelProps extends HTMLAttributes<HTMLDivElement> {
   title?: string;
@@ -10,25 +9,13 @@ export interface PanelProps extends HTMLAttributes<HTMLDivElement> {
   icon?: ReactNode;
   actions?: ReactNode;
   variant?: PanelVariant;
-  accent?: PanelAccent;
   noPadding?: boolean;
   children: ReactNode;
 }
 
 const PANEL_VARIANTS: Record<PanelVariant, string> = {
-  default:
-    'border-[#252A36] bg-[#10131B] shadow-[0_2px_10px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.03)]',
-  elevated:
-    'border-[#2B3140] bg-[#151923] shadow-[0_12px_32px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.045)]',
-  inset: 'border-[#1C202B] bg-[#090B10]',
-};
-
-const ACCENT_BAR: Record<PanelAccent, string> = {
-  none: '',
-  crimson: 'bg-[#C6283D]',
-  teal: 'bg-[#35B99A]',
-  violet: 'bg-[#9874D9]',
-  blue: 'bg-[#658DDB]',
+  default: 'border-line bg-surface shadow-sheet',
+  inset: 'border-line bg-sunk',
 };
 
 export function Panel({
@@ -37,7 +24,6 @@ export function Panel({
   icon,
   actions,
   variant = 'default',
-  accent = 'none',
   noPadding = false,
   className,
   children,
@@ -45,41 +31,28 @@ export function Panel({
 }: PanelProps) {
   return (
     <section
-      className={cn(
-        'relative rounded-[9px] border overflow-hidden',
-        PANEL_VARIANTS[variant],
-        className,
-      )}
+      className={cn('relative min-w-0 rounded-lg border', PANEL_VARIANTS[variant], className)}
       {...props}
     >
-      {accent !== 'none' && (
-        <span
-          aria-hidden="true"
-          className={cn(
-            'pointer-events-none absolute left-0 top-3 bottom-3 w-[2.5px] rounded-r-full',
-            ACCENT_BAR[accent],
-          )}
-        />
-      )}
       {(title || actions) && (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1D222E] px-4 py-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {icon && <span className="shrink-0">{icon}</span>}
+        <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4 pt-4 sm:px-5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            {icon && <span className="mt-0.5 shrink-0 text-accent">{icon}</span>}
             <div className="min-w-0">
               {title && (
-                <h2 className="text-[13.5px] font-semibold text-[#E8EAF0] tracking-[-0.01em] truncate">
+                <h2 dir="auto" className="text-base font-semibold text-ink">
                   {title}
                 </h2>
               )}
-              {subtitle && (
-                <p className="text-xs text-[#9299A8] mt-0.5 leading-snug">{subtitle}</p>
-              )}
+              {subtitle && <p className="mt-0.5 max-w-[70ch] text-xs text-soft">{subtitle}</p>}
             </div>
           </div>
-          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+          {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
-      <div className={cn(!noPadding && 'p-4')}>{children}</div>
+      <div className={cn(noPadding ? Boolean(title || actions) && 'mt-3' : 'px-4 py-4 sm:px-5')}>
+        {children}
+      </div>
     </section>
   );
 }
@@ -101,47 +74,25 @@ export function EmptyState({
   compact = false,
   className,
 }: EmptyStateProps) {
-  if (compact) {
-    return (
-      <div
-        className={cn(
-          'flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-[8px] border border-dashed border-[#2A303E] bg-[#0B0E14]/90 px-5 py-4',
-          className,
-        )}
-      >
-        <div className="flex items-start gap-3 min-w-0">
-          {icon && (
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[7px] border border-[#252A36] bg-[#141822] text-[#9299A8]">
-              {icon}
-            </div>
-          )}
-          <div className="min-w-0">
-            <h3 className="text-[13.5px] font-semibold text-[#E8EAF0]">{title}</h3>
-            <p className="mt-0.5 text-xs leading-relaxed text-[#9299A8] max-w-xl">
-              {description}
-            </p>
-          </div>
-        </div>
-        {action && <div className="shrink-0">{action}</div>}
-      </div>
-    );
-  }
-
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center text-center py-9 px-6 border border-dashed border-[#2A303E] rounded-[8px] bg-[#0B0E14]/85',
+        'flex flex-col items-start gap-3',
+        compact
+          ? 'px-4 py-5 sm:flex-row sm:items-center sm:justify-between'
+          : 'mx-auto max-w-lg px-6 py-12',
         className,
       )}
     >
-      {icon && (
-        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[8px] border border-[#252A36] bg-[#141822] text-[#9299A8]">
-          {icon}
+      <div className="flex min-w-0 items-start gap-3">
+        {icon && <span className="mt-0.5 shrink-0 text-accent">{icon}</span>}
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold text-ink">{title}</h3>
+          <p className="mt-1 max-w-[60ch] text-xs leading-relaxed text-soft">{description}</p>
+          {action && !compact && <div className="mt-4">{action}</div>}
         </div>
-      )}
-      <h3 className="text-sm font-semibold text-[#E8EAF0]">{title}</h3>
-      <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#9299A8]">{description}</p>
-      {action && <div className="mt-4">{action}</div>}
+      </div>
+      {action && compact && <div className="shrink-0">{action}</div>}
     </div>
   );
 }
@@ -150,7 +101,7 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   return (
     <kbd
       className={cn(
-        'inline-flex items-center justify-center rounded-[4px] border border-[#2B3140] bg-[#151923] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#9299A8]',
+        'inline-flex items-center justify-center rounded-sm border border-line bg-ground px-1.5 py-0.5 font-sans text-2xs font-medium text-faint',
         className,
       )}
     >
@@ -161,29 +112,33 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
 
 export function ProgressBar({
   value,
+  label = 'Progress',
   showLabel = true,
   className,
 }: {
   value: number;
+  label?: string;
   showLabel?: boolean;
   className?: string;
 }) {
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   return (
     <div className={cn('flex items-center gap-2.5', className)}>
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#1C212E]">
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={clamped}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="h-1.5 flex-1 overflow-hidden rounded-sm bg-raised"
+      >
         <div
-          className={cn(
-            'h-full rounded-full transition-all duration-200',
-            clamped >= 100 ? 'bg-[#35B99A]' : 'bg-[#658DDB]',
-          )}
-          style={{ width: `${clamped}%` }}
+          className="h-full origin-left bg-accent transition-transform duration-200 rtl:origin-right"
+          style={{ transform: `scaleX(${clamped / 100})` }}
         />
       </div>
       {showLabel && (
-        <span className="font-mono text-[11px] tabular-nums text-[#9299A8] w-8 text-right">
-          {clamped}%
-        </span>
+        <span className="w-9 text-right text-2xs tabular-nums text-soft">{clamped}%</span>
       )}
     </div>
   );

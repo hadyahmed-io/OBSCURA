@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Compass, KeyRound, RotateCcw, Shield, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Compass, RotateCcw } from 'lucide-react';
 import { changePasswordSchema } from '@obscura/shared';
 import {
   Badge,
@@ -8,386 +7,293 @@ import {
   ConfirmDialog,
   Field,
   Input,
-  NoticeBanner,
   PageHeader,
-  Panel,
+  SegmentedControl,
 } from '@obscura/ui';
-import {
-  api,
-  ApiClientError,
-  type HealthResponse,
-  type SessionListItem,
-} from '../api/client.js';
-import { formatUtcTimestamp } from '../lib/presenters.js';
+import { api, ApiClientError, type SessionListItem } from '../api/client.js';
+import { LoadError, LoadingLine } from '../components/CaseSection.js';
+import { START_OVER_TEXT, useExampleCase } from '../lib/example-case.js';
+import { formatRelativeTime } from '../lib/presenters.js';
 import { extractZodFieldErrors, type FieldErrorMap } from '../lib/validation.js';
 import { useAuthStore } from '../stores/auth-store.js';
-import { useTourStore } from '../stores/tour-store.js';
 import { useToastStore, useUiStore } from '../stores/ui-store.js';
 
-export function SettingsPage() {
-  const navigate = useNavigate();
-  const session = useAuthStore((s) => s.session);
-  const density = useUiStore((s) => s.density);
-  const setDensity = useUiStore((s) => s.setDensity);
-  const setActiveContext = useUiStore((s) => s.setActiveInvestigationContext);
-  const pushToast = useToastStore((s) => s.push);
-  const startTour = useTourStore((s) => s.startTour);
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="grid gap-x-10 gap-y-4 border-t border-line py-7 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <div>
+        <h2 className="text-base font-semibold">{title}</h2>
+        {description && <p className="mt-1 text-xs text-soft">{description}</p>}
+      </div>
+      <div>{children}</div>
+    </section>
+  );
+}
 
-  const [sessions, setSessions] = useState<SessionListItem[]>([]);
-  const [health, setHealth] = useState<HealthResponse | null>(null);
+/** "Chrome on Windows" from a browser's long self-description. */
+function describeDevice(userAgent: string | null): string {
+  if (!userAgent) return 'Unknown browser';
+  const pick = (options: Array<[RegExp, string]>) =>
+    options.find(([pattern]) => pattern.test(userAgent))?.[1];
+  const browser = pick([
+    [/Edg\//, 'Edge'],
+    [/OPR\//, 'Opera'],
+    [/Firefox\//, 'Firefox'],
+    [/Chrome\//, 'Chrome'],
+    [/Safari\//, 'Safari'],
+  ]);
+  const system = pick([
+    [/Windows/, 'Windows'],
+    [/Android/, 'Android'],
+    [/iPhone|iPad/, 'iPhone or iPad'],
+    [/Mac OS/, 'Mac'],
+    [/Linux/, 'Linux'],
+  ]);
+  if (!browser) return userAgent.slice(0, 60);
+  return system ? `${browser} on ${system}` : browser;
+}
+
+function PasswordForm() {
+  const pushToast = useToastStore((s) => s.push);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [pwErrors, setPwErrors] = useState<FieldErrorMap>({});
-  const [savingPw, setSavingPw] = useState(false);
-  const [demoBusy, setDemoBusy] = useState(false);
-  const [resetOpen, setResetOpen] = useState(false);
+  const [errors, setErrors] = useState<FieldErrorMap>({});
+  const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const [sessRes, healthRes] = await Promise.all([api.auth.sessions(), api.health()]);
-      setSessions(sessRes.sessions);
-      setHealth(healthRes);
-    } catch {
-      // Handled gracefully
-    }
-  }, []);
-
-  useEffect(() => {
-    setActiveContext(null);
-    void load();
-  }, [load, setActiveContext]);
-
-  const clearPwError = (field: string) => {
-    if (pwErrors[field]) {
-      setPwErrors((prev) => {
-        const next = { ...prev };
-        delete next[field];
-        return next;
-      });
-    }
-  };
-
-  const handlePasswordChange = async (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     const parsed = changePasswordSchema.safeParse({ currentPassword, newPassword });
     if (!parsed.success) {
-      const nextErrors = extractZodFieldErrors(parsed);
-      setPwErrors(nextErrors);
-      const firstKey = Object.keys(nextErrors)[0];
-      if (firstKey === 'currentPassword') document.getElementById('cur-pw')?.focus();
-      else if (firstKey === 'newPassword') document.getElementById('new-pw')?.focus();
+      const next = extractZodFieldErrors(parsed);
+      setErrors(next);
+      document.getElementById(next.currentPassword ? 'current-password' : 'new-password')?.focus();
       return;
     }
-
-    setPwErrors({});
-    setSavingPw(true);
+    setErrors({});
+    setSaving(true);
     try {
       await api.auth.changePassword(parsed.data);
       setCurrentPassword('');
       setNewPassword('');
       pushToast({
         tone: 'success',
-        title: 'Password updated',
-        description: 'New scrypt hash stored and event logged.',
+        title: 'Password changed',
+        description: 'Your other devices have been signed out.',
       });
     } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Password change failed',
-        description: err instanceof ApiClientError ? err.message : 'Unable to update password.',
+      setErrors({
+        currentPassword:
+          err instanceof ApiClientError ? err.message : 'That did not work. Try again in a moment.',
       });
     } finally {
-      setSavingPw(false);
-    }
-  };
-
-  const handleRevoke = async (sessionId: string) => {
-    try {
-      await api.auth.revokeSession(sessionId);
-      pushToast({ tone: 'info', title: 'Session revoked' });
-      await load();
-    } catch (err) {
-      pushToast({
-        tone: 'danger',
-        title: 'Failed to revoke session',
-        description: err instanceof ApiClientError ? err.message : 'Operation failed.',
-      });
+      setSaving(false);
     }
   };
 
   return (
-    <div className="space-y-5 max-w-4xl mx-auto">
-      <PageHeader
-        title="Settings"
-        scope="global"
-        scopeLabel="Account & Security"
-        description="Manage investigator credentials, active server sessions, workspace density, and the isolated fictional demonstration dataset."
-      />
+    <form noValidate onSubmit={(e) => void submit(e)} className="max-w-sm space-y-4">
+      <Field label="Current password" htmlFor="current-password" error={errors.currentPassword}>
+        <Input
+          id="current-password"
+          type="password"
+          autoComplete="current-password"
+          value={currentPassword}
+          invalid={Boolean(errors.currentPassword)}
+          onChange={(e) => setCurrentPassword(e.target.value)}
+        />
+      </Field>
+      <Field
+        label="New password"
+        htmlFor="new-password"
+        hint="At least 10 characters."
+        error={errors.newPassword}
+      >
+        <Input
+          id="new-password"
+          type="password"
+          autoComplete="new-password"
+          value={newPassword}
+          invalid={Boolean(errors.newPassword)}
+          onChange={(e) => setNewPassword(e.target.value)}
+        />
+      </Field>
+      <Button type="submit" variant="primary" size="sm" loading={saving}>
+        Change password
+      </Button>
+    </form>
+  );
+}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <Panel title="Investigator Profile" subtitle="Active authenticated identity">
-          {session && (
-            <dl className="space-y-2.5 text-xs">
-              <div className="flex justify-between gap-2 border-b border-[#1E2635] pb-2.5">
-                <dt className="text-[#8492A8]">Display Name</dt>
-                <dd dir="auto" className="font-medium text-[#F1F3F6]">
-                  {session.user.displayName}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2 border-b border-[#1E2635] pb-2.5">
-                <dt className="text-[#8492A8]">Email</dt>
-                <dd className="font-mono text-[#D6DCE6]">{session.user.email}</dd>
-              </div>
-              <div className="flex justify-between gap-2 border-b border-[#1E2635] pb-2.5">
-                <dt className="text-[#8492A8]">Role</dt>
-                <dd>
-                  <Badge tone="info" mono>
-                    {session.user.role}
-                  </Badge>
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2 border-b border-[#1E2635] pb-2.5">
-                <dt className="text-[#8492A8]">Session CSRF Token</dt>
-                <dd>
-                  <Badge tone={session.csrfToken ? 'success' : 'warning'} dot>
-                    {session.csrfToken ? 'Present in session' : 'Not loaded'}
-                  </Badge>
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-[#8492A8]">Session Expires</dt>
-                <dd className="font-mono text-[11px] text-[#A9B5C8]">
-                  {formatUtcTimestamp(session.expiresAt)}
-                </dd>
-              </div>
-            </dl>
-          )}
-        </Panel>
+function Devices() {
+  const pushToast = useToastStore((s) => s.push);
+  const [sessions, setSessions] = useState<SessionListItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
-        <Panel title="Interface & Verified Runtime" subtitle="Display preference and live API probe">
-          <div className="space-y-4">
-            <div>
-              <p className="text-xs font-medium text-[#C5D0E1] mb-2">Information Density</p>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant={density === 'comfortable' ? 'primary' : 'secondary'}
-                  onClick={() => setDensity('comfortable')}
-                >
-                  Comfortable
-                </Button>
-                <Button
-                  size="sm"
-                  variant={density === 'compact' ? 'primary' : 'secondary'}
-                  onClick={() => setDensity('compact')}
-                >
-                  Compact
-                </Button>
-              </div>
-            </div>
+  const load = useCallback(async () => {
+    try {
+      setSessions((await api.auth.sessions()).sessions);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Try again in a moment.');
+    }
+  }, []);
+  useEffect(() => void load(), [load]);
 
-            {health ? (
-              <dl className="space-y-2.5 pt-3 border-t border-[#1E2635] text-xs">
-                <div className="flex justify-between items-center">
-                  <dt className="text-[#8492A8]">Live API Health</dt>
-                  <dd>
-                    <Badge tone="success" dot>
-                      {health.status}
-                    </Badge>
-                  </dd>
-                </div>
-                <div className="flex justify-between items-center">
-                  <dt className="text-[#8492A8]">PostgreSQL Driver</dt>
-                  <dd className="font-mono text-[#D6DCE6]">{health.databaseDriver}</dd>
-                </div>
-              </dl>
-            ) : (
-              <p className="pt-3 border-t border-[#1E2635] text-xs text-[#8492A8]">
-                Checking live API runtime status…
-              </p>
-            )}
+  const signOut = async (item: SessionListItem) => {
+    setBusyId(item.id);
+    try {
+      await api.auth.revokeSession(item.id);
+      pushToast({
+        tone: 'success',
+        title: 'Signed out',
+        description: describeDevice(item.userAgent),
+      });
+      await load();
+    } catch (err) {
+      pushToast({
+        tone: 'danger',
+        title: 'That device is still signed in',
+        description: err instanceof ApiClientError ? err.message : 'Try again in a moment.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (error) return <LoadError message={error} onRetry={() => void load()} />;
+  if (!sessions) return <LoadingLine>Loading devices</LoadingLine>;
+  return (
+    <ul>
+      {sessions.map((item) => (
+        <li
+          key={item.id}
+          className="flex min-h-14 items-center justify-between gap-3 border-t border-line py-2.5 first:border-t-0 first:pt-0"
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-medium">{describeDevice(item.userAgent)}</p>
+            <p className="text-xs text-soft">
+              Signed in {formatRelativeTime(item.createdAt)}
+              {item.ipAddress && ` from ${item.ipAddress}`}
+            </p>
           </div>
-        </Panel>
+          {item.isCurrent ? (
+            <Badge tone="success">This device</Badge>
+          ) : (
+            <Button size="xs" loading={busyId === item.id} onClick={() => void signOut(item)}>
+              Sign out
+            </Button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function SettingsPage() {
+  const user = useAuthStore((s) => s.session?.user);
+  const { theme, setTheme, density, setDensity } = useUiStore();
+  const example = useExampleCase();
+  const [confirmStartOver, setConfirmStartOver] = useState(false);
+
+  return (
+    <div className="mx-auto max-w-[960px]">
+      <PageHeader title="Settings" />
+      <div className="mt-6">
+        <Section title="Appearance">
+          <div className="space-y-5">
+            <Field label="Colours">
+              <SegmentedControl
+                ariaLabel="Colours"
+                value={theme}
+                options={[
+                  { value: 'system', label: 'Same as computer' },
+                  { value: 'light', label: 'Light' },
+                  { value: 'dark', label: 'Dark' },
+                ]}
+                onChange={setTheme}
+              />
+            </Field>
+            <Field label="Space between rows">
+              <SegmentedControl
+                ariaLabel="Space between rows"
+                value={density}
+                options={[
+                  { value: 'comfortable', label: 'Roomy' },
+                  { value: 'compact', label: 'Tight' },
+                ]}
+                onChange={setDensity}
+              />
+            </Field>
+          </div>
+        </Section>
+
+        <Section title="Account">
+          {user && (
+            <>
+              <p dir="auto" className="text-sm font-medium">
+                {user.displayName}
+              </p>
+              <p className="text-sm text-soft">{user.email}</p>
+            </>
+          )}
+        </Section>
+
+        <Section
+          title="Password"
+          description="Changing it signs out every other device. A forgotten password cannot be recovered."
+        >
+          <PasswordForm />
+        </Section>
+
+        <Section title="Signed-in devices" description="Sign out any device you do not recognise.">
+          <Devices />
+        </Section>
+
+        <Section
+          title="Example case"
+          description="A made-up case with a short tour. It never touches your own cases."
+        >
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              leftIcon={<Compass className="h-4 w-4" />}
+              loading={example.busy}
+              onClick={() => void example.open()}
+            >
+              Take the tour
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              leftIcon={<RotateCcw className="h-4 w-4" />}
+              disabled={example.busy}
+              onClick={() => setConfirmStartOver(true)}
+            >
+              Start example over
+            </Button>
+          </div>
+        </Section>
       </div>
 
-      <Panel
-        title="Rotate Account Password"
-        subtitle="New passwords are hashed server-side using per-user salted scrypt and recorded in the audit log."
-      >
-        <form
-          noValidate
-          onSubmit={handlePasswordChange}
-          className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start"
-        >
-          <Field
-            label="Current Password"
-            htmlFor="cur-pw"
-            required
-            error={pwErrors.currentPassword}
-          >
-            <Input
-              id="cur-pw"
-              type="password"
-              value={currentPassword}
-              invalid={Boolean(pwErrors.currentPassword)}
-              aria-required="true"
-              onChange={(e) => {
-                setCurrentPassword(e.target.value);
-                clearPwError('currentPassword');
-              }}
-            />
-          </Field>
-          <Field
-            label="New Password (min 10 chars)"
-            htmlFor="new-pw"
-            required
-            error={pwErrors.newPassword}
-          >
-            <Input
-              id="new-pw"
-              type="password"
-              value={newPassword}
-              invalid={Boolean(pwErrors.newPassword)}
-              aria-required="true"
-              onChange={(e) => {
-                setNewPassword(e.target.value);
-                clearPwError('newPassword');
-              }}
-            />
-          </Field>
-          <div className="md:pt-[22px]">
-            <Button
-              type="submit"
-              variant="primary"
-              loading={savingPw}
-              leftIcon={<KeyRound className="h-3.5 w-3.5" />}
-            >
-              Update Password
-            </Button>
-          </div>
-        </form>
-      </Panel>
-
-      <Panel
-        title={`Active Sessions (${sessions.length})`}
-        subtitle="Revoking a session immediately invalidates its hashed token in PostgreSQL."
-        noPadding
-      >
-        <div className="divide-y divide-[#1D2534]">
-          {sessions.map((item) => (
-            <div
-              key={item.id}
-              className="flex items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-[#171E2B]/60 transition-colors"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <Shield className="h-3.5 w-3.5 text-[#6C9BF2] shrink-0" />
-                  <span className="font-mono text-[#E4EAF3]">{item.id.slice(0, 12)}</span>
-                  {item.isCurrent && (
-                    <Badge tone="success" dot>
-                      Current Session
-                    </Badge>
-                  )}
-                </div>
-                <p className="mt-1 text-[11.5px] text-[#8492A8] truncate">
-                  IP: {item.ipAddress ?? 'local'} · Created {formatUtcTimestamp(item.createdAt)}
-                </p>
-              </div>
-              {!item.isCurrent && (
-                <Button
-                  variant="danger"
-                  size="xs"
-                  leftIcon={<Trash2 className="h-3 w-3" />}
-                  onClick={() => void handleRevoke(item.id)}
-                >
-                  Revoke
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
-      </Panel>
-
-      <NoticeBanner
-        tone="epistemic"
-        title="DEMO ENVIRONMENT — Operation Glass Harbor (Fictional)"
-        icon={<Compass className="h-4 w-4" />}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<Compass className="h-3.5 w-3.5" />}
-              loading={demoBusy}
-              onClick={async () => {
-                setDemoBusy(true);
-                try {
-                  const res = await api.demo.seed();
-                  startTour(res.investigationId);
-                  navigate(`/investigations/${res.investigationId}`);
-                  pushToast({
-                    tone: 'info',
-                    title: 'Fictional demonstration ready',
-                    description: `${res.counts.evidence} evidence items and ${res.counts.events} timeline events loaded.`,
-                  });
-                } catch (err) {
-                  pushToast({
-                    tone: 'danger',
-                    title: 'Unable to seed demo',
-                    description: err instanceof ApiClientError ? err.message : 'Request failed.',
-                  });
-                } finally {
-                  setDemoBusy(false);
-                }
-              }}
-            >
-              Launch 8-Step Guided Demo
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
-              disabled={demoBusy}
-              onClick={() => setResetOpen(true)}
-            >
-              Reset Fictional Demo Data
-            </Button>
-          </div>
-        }
-      >
-        Seed or reset the standalone fictional demonstration case without modifying or deleting any
-        of your real investigations.
-      </NoticeBanner>
-
       <ConfirmDialog
-        open={resetOpen}
-        onClose={() => setResetOpen(false)}
+        open={confirmStartOver}
+        onClose={() => setConfirmStartOver(false)}
         onConfirm={async () => {
-          setDemoBusy(true);
-          try {
-            const res = await api.demo.reset();
-            setResetOpen(false);
-            startTour(res.investigationId);
-            navigate(`/investigations/${res.investigationId}`);
-            pushToast({
-              tone: 'success',
-              title: 'Fictional demonstration reset',
-              description: 'Original fictional scenario restored cleanly.',
-            });
-          } catch (err) {
-            pushToast({
-              tone: 'danger',
-              title: 'Reset failed',
-              description: err instanceof ApiClientError ? err.message : 'Request failed.',
-            });
-          } finally {
-            setDemoBusy(false);
-          }
+          if (await example.startOver()) setConfirmStartOver(false);
         }}
-        loading={demoBusy}
-        title="Reset Fictional Demonstration Case"
-        description="Deletes your existing fictional demonstration workspace and re-seeds the original scenario. Your real user investigations will not be modified."
-        confirmLabel="Reset Demo Case"
+        loading={example.busy}
+        title="Start the example over?"
+        description={START_OVER_TEXT}
+        confirmLabel="Start over"
       />
     </div>
   );

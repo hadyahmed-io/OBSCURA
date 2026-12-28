@@ -191,4 +191,16 @@ describe('@obscura/core evidence-engine signature & extractors', () => {
       'failed',
     );
   });
+
+  it('reads escaped characters in PDF text exactly once', async () => {
+    const body = 'BT (C:\\\\new \\(draft\\) caf\\351) Tj ET';
+    const pdf = `%PDF-1.4\n1 0 obj\n<< /Length ${body.length} >>\nstream\n${body}\nendstream\nendobj\n`;
+    const out = await new EvidenceProcessingPipeline().run({
+      bytes: new TextEncoder().encode(pdf),
+      filename: 'a.pdf',
+      declaredMime: 'application/pdf',
+    });
+    const text = out.results.find((r) => r.processorName === 'pdf-extractor')?.extractedText;
+    expect(text).toBe('C:\\new (draft) café');
+  });
 });

@@ -36,6 +36,20 @@ describe('@obscura/core search-engine', () => {
     expect(jaroWinklerSimilarity('Viktor Kroll', 'Viktor Kröll')).toBeGreaterThan(0.9);
   });
 
+  it('puts the word that was typed above a rarer word that only starts the same', () => {
+    const idx = new InvertedSearchIndex<TestDocMeta>();
+    const add = (id: string, title: string) =>
+      idx.upsertDocument({
+        id,
+        fields: { title },
+        metadata: { recordType: 'entity', investigationId: 'inv-1' },
+      });
+    add('near-miss', 'Henrik Lindholme');
+    for (let i = 0; i < 5; i += 1) add(`exact-${i}`, 'Henrik Lindholm');
+    for (let i = 0; i < 10; i += 1) add(`other-${i}`, 'Berth ledger');
+    expect(idx.search('lindholm').hits.at(-1)?.id).toBe('near-miss');
+  });
+
   it('ranks title matches higher than body matches via BM25F and produces safe highlight spans', () => {
     const idx = new InvertedSearchIndex<TestDocMeta>();
     idx.upsertDocument({

@@ -59,20 +59,19 @@ export function deterministicTagColor(tagName: string): string {
 
 const ACRONYMS = new Set(['osint', 'pdf', 'csv', 'json', 'sha256', 'url', 'ip', 'dns', 'id']);
 
+/** Turns a stored key such as "web_reference" into "Web reference". */
 export function formatCategoryLabel(category: string): string {
-  return category
+  const words = category
     .split('_')
-    .map((part) => {
-      if (part.length === 0) return '';
-      if (ACRONYMS.has(part.toLowerCase())) return part.toUpperCase();
-      return `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`;
-    })
-    .join(' ');
+    .filter(Boolean)
+    .map((part) => (ACRONYMS.has(part.toLowerCase()) ? part.toUpperCase() : part));
+  const text = words.join(' ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export function formatFileSize(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || Number.isNaN(bytes)) {
-    return '—';
+    return 'No file';
   }
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB', 'TB'] as const;

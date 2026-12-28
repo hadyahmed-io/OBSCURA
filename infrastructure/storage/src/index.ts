@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STORAGE_KEY_RE =
@@ -94,27 +95,20 @@ export class LocalEvidenceStorage {
     let byteLength = 0;
 
     try {
-      for await (const rawChunk of readable) {
-        const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-        byteLength += buf.length;
-        if (byteLength > maxBytes) {
-          throw new StorageSizeLimitError(maxBytes);
-        }
-        hasher.update(buf);
-        if (!writeStream.write(buf)) {
-          await new Promise<void>((resolve, reject) => {
-            writeStream.once('drain', resolve);
-            writeStream.once('error', reject);
-          });
-        }
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        writeStream.end((err?: Error | null) => {
-          if (err) reject(err);
-          else resolve();
-        });
+      // `pipeline` also settles when the disk fails part-way (a full drive, for example). Writing
+      // by hand left that error with no listener, which ends the whole server process.
+      const measure = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          byteLength += chunk.length;
+          if (byteLength > maxBytes) {
+            done(new StorageSizeLimitError(maxBytes));
+            return;
+          }
+          hasher.update(chunk);
+          done(null, chunk);
+        },
       });
+      await pipeline(readable, measure, writeStream);
 
       await fsp.rename(tmpPath, finalPath);
       return {

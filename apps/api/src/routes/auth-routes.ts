@@ -97,7 +97,7 @@ export function registerAuthRoutes(
   app.post('/api/v1/auth/change-password', { preHandler: requireAuth }, async (request) => {
     const session = request.authSession!;
     const input = changePasswordSchema.parse(request.body);
-    await authService.changePassword(session.user.id, input);
+    await authService.changePassword(session.user.id, session.sessionId, input);
     return { ok: true };
   });
 }

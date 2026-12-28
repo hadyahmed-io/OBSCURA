@@ -30,7 +30,7 @@ Base URL (local development): `http://127.0.0.1:3001/api/v1` (proxied from front
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/health` | Public | Live API & PostgreSQL (`pg` / `pglite`) health check, phase, and uptime. |
+| `GET` | `/api/v1/health` | Public | Live API & PostgreSQL (`pg` / `pglite`) health check and uptime. |
 | `GET` | `/api/v1/dashboard` | Required | Real aggregated Command Center counts, active/recent cases, recent evidence, and recent audit events. |
 | `GET` | `/api/v1/audit` | Required | Paginated, filterable append-only audit trail (`investigationId`, `actionType`, `search`, `page`, `pageSize`). |
 

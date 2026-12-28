@@ -1,883 +1,493 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Clock, History, Search, Sparkles, X } from 'lucide-react';
+import { Search } from 'lucide-react';
 import {
-  ENTITY_TYPES,
+  ENTITY_LABELS,
   formatCategoryLabel,
   SEARCH_RECORD_TYPES,
   type GlobalSearchResponse,
-  type InvestigationSummary,
   type RankedSearchHit,
   type SearchHighlightSegment,
+  type SearchRecordType,
 } from '@obscura/shared';
 import {
   Badge,
   Button,
-  EmptyState,
-  EpistemicBadge,
+  Checkbox,
+  cn,
   Input,
-  NoticeBanner,
   PageHeader,
   Panel,
+  SegmentedControl,
   Select,
-  type SelectOption,
 } from '@obscura/ui';
-import { api, ApiClientError } from '../api/client.js';
+import { api } from '../api/client.js';
 import { AuditEventRow } from '../components/AuditEventRow.js';
-import { formatRelativeTime, statusTone } from '../lib/presenters.js';
-import { useUiStore } from '../stores/ui-store.js';
+import { LoadError, LoadingLine } from '../components/CaseSection.js';
+import { ENTITY_TYPE_OPTIONS } from '../components/graph/graph-palette.js';
+import { labelOptions } from '../lib/labels.js';
+import { errorText } from '../lib/notify.js';
+import { formatRelativeTime, plural } from '../lib/presenters.js';
+import { recordLink } from '../lib/record-link.js';
+import { loadSearchHistory, MAX_HISTORY_ITEMS, saveSearchHistory } from '../lib/search-history.js';
+import { useCaseStore } from '../stores/case-store.js';
 
-const HISTORY_STORAGE_KEY = 'obscura:search-history:v1';
-const MAX_HISTORY_ITEMS = 8;
+const KINDS: Record<SearchRecordType, { one: string; many: string }> = {
+  investigation: { one: 'Case', many: 'Cases' },
+  evidence: { one: 'Evidence', many: 'Evidence' },
+  entity: { one: 'Person or thing', many: 'People and things' },
+  event: { one: 'Event', many: 'Events' },
+  relationship: { one: 'Connection', many: 'Connections' },
+  hypothesis: { one: 'Theory', many: 'Theories' },
+  note: { one: 'Note', many: 'Notes' },
+};
+const VIEWS = labelOptions({ best: 'Best match first', kind: 'By kind' });
+/** The most the server sends for one search. */
+const LIMIT = 60;
 
-function loadSearchHistory(): string[] {
-  try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, MAX_HISTORY_ITEMS)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveSearchHistory(items: string[]): void {
-  try {
-    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, MAX_HISTORY_ITEMS)));
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
-}
-
-function HighlightedText({
-  segments,
-  fallback,
-}: {
-  segments?: SearchHighlightSegment[];
-  fallback: string;
-}) {
-  if (!segments || segments.length === 0) {
-    return <>{fallback}</>;
-  }
+function Highlighted({ segments, text }: { segments?: SearchHighlightSegment[]; text: string }) {
+  if (!segments?.length) return <>{text}</>;
   return (
     <>
-      {segments.map((seg, idx) =>
+      {segments.map((seg, i) =>
         seg.matched ? (
-          <mark
-            key={idx}
-            className="rounded-[2px] bg-[#5B8DEF]/25 px-0.5 text-[#E8F0FF] font-medium"
-          >
+          <mark key={i} className="rounded-sm bg-accent-wash px-0.5 font-semibold text-ink">
             {seg.text}
           </mark>
         ) : (
-          <span key={idx}>{seg.text}</span>
+          <span key={i}>{seg.text}</span>
         ),
       )}
     </>
   );
 }
 
-function hitDestination(hit: RankedSearchHit): string {
-  switch (hit.recordType) {
-    case 'investigation':
-      return `/investigations/${hit.investigationId}`;
-    case 'evidence':
-      return `/evidence?investigationId=${hit.investigationId}`;
-    case 'entity':
-      return `/graph?investigationId=${hit.investigationId}&focus=${hit.id}`;
-    case 'event':
-      return `/timeline?investigationId=${hit.investigationId}`;
-    case 'relationship':
-      return `/graph?investigationId=${hit.investigationId}`;
-    case 'hypothesis':
-      return `/hypotheses?investigationId=${hit.investigationId}`;
-    case 'note':
-      return `/investigations/${hit.investigationId}`;
-  }
-}
-
-function matchKindTone(kind: RankedSearchHit['matchKind']): 'success' | 'info' | 'warning' {
-  if (kind === 'phrase') return 'success';
-  if (kind === 'fuzzy') return 'warning';
-  return 'info';
+function Hit({ hit }: { hit: RankedSearchHit }) {
+  const kind = hit.entityType
+    ? ENTITY_LABELS[hit.entityType]
+    : hit.evidenceType
+      ? formatCategoryLabel(hit.evidenceType)
+      : KINDS[hit.recordType].one;
+  return (
+    <li className="border-t border-line first:border-t-0">
+      <Link
+        to={recordLink(hit.recordType, hit.investigationId, hit.id)}
+        className="row-pad block px-4 transition-colors hover:bg-ground sm:px-5"
+      >
+        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span dir="auto" className="text-sm font-semibold break-words text-accent">
+            {hit.title}
+          </span>
+          {hit.matchKind === 'fuzzy' && <Badge tone="warning">Similar spelling</Badge>}
+        </span>
+        {hit.excerpt && (
+          <span dir="auto" className="mt-0.5 block max-w-[80ch] text-sm break-words">
+            <Highlighted segments={hit.highlights} text={hit.excerpt} />
+          </span>
+        )}
+        <span className="mt-0.5 block text-xs text-soft">
+          {kind}
+          {hit.recordType !== 'investigation' && (
+            <>
+              {' in '}
+              <span dir="auto">{hit.investigationTitle}</span>
+            </>
+          )}
+          , {formatRelativeTime(hit.timestamp)}
+        </span>
+      </Link>
+    </li>
+  );
 }
 
 export function GlobalSearchPage() {
   const [params, setParams] = useSearchParams();
-  const setActiveContext = useUiStore((s) => s.setActiveInvestigationContext);
+  const listId = useId();
+  const { cases, status, refresh } = useCaseStore();
+  const query = (params.get('q') ?? '').trim();
+  const caseId = params.get('investigationId') ?? 'all';
+  const kind = params.get('recordType') ?? 'all';
+  const entityType = params.get('entityType') ?? 'all';
+  const fuzzy = params.get('fuzzy') !== 'false';
 
-  const urlQuery = params.get('q') ?? '';
-  const urlInvId = params.get('investigationId') ?? 'all';
-  const urlRecordType = params.get('recordType') ?? 'all';
-  const urlEntityType = params.get('entityType') ?? 'all';
-  const urlFuzzy = params.get('fuzzy') !== 'false';
-
-  const [inputValue, setInputValue] = useState(urlQuery);
-  const [investigations, setInvestigations] = useState<InvestigationSummary[]>([]);
+  const [text, setText] = useState(query);
   const [results, setResults] = useState<GlobalSearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'ranked' | 'grouped'>('ranked');
-
-  // Suggestions & History
-  const [liveSuggestions, setLiveSuggestions] = useState<
-    Array<{ term: string; documentFrequency: number }>
-  >([]);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
-  const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
+  const [attempt, setAttempt] = useState(0);
+  const [view, setView] = useState<'best' | 'kind'>('best');
+  const [terms, setTerms] = useState<string[]>([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [recent, setRecent] = useState(loadSearchHistory);
 
   useEffect(() => {
-    setActiveContext(null);
-    api.investigations
-      .list({ status: 'all', pageSize: 100 })
-      .then((res) => setInvestigations(res.items))
-      .catch(() => {});
-  }, [setActiveContext]);
+    if (status === 'idle') void refresh();
+  }, [refresh, status]);
 
-  const invOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Investigations' },
-      ...investigations.map((i) => ({ value: i.id, label: i.title })),
-    ],
-    [investigations],
-  );
-
-  const recordTypeOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Record Types' },
-      ...SEARCH_RECORD_TYPES.map((t) => ({ value: t, label: formatCategoryLabel(t) })),
-    ],
-    [],
-  );
-
-  const entityTypeOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'all', label: 'All Entity Types' },
-      ...ENTITY_TYPES.map((t) => ({ value: t, label: formatCategoryLabel(t) })),
-    ],
-    [],
-  );
-
-  const fuzzyOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'true', label: 'Exact + Fuzzy Matching' },
-      { value: 'false', label: 'Exact & Phrase Only' },
-    ],
-    [],
-  );
-
-  // Debounced live prefix suggestions from inverted index
+  const lastWord = text.trimEnd() === text ? (text.replace(/"/g, '').split(/\s+/).pop() ?? '') : '';
   useEffect(() => {
-    const trimmed = inputValue.trim();
-    const lastWord = trimmed.replace(/"/g, '').split(/\s+/).pop() ?? '';
-    if (lastWord.length < 2 || lastWord.startsWith('-')) {
-      setLiveSuggestions([]);
-      return;
-    }
-
+    setActive(-1);
+    if (lastWord.length < 2 || lastWord.startsWith('-')) return setTerms([]);
+    let current = true;
     const timer = window.setTimeout(() => {
       api.search
         .suggest(lastWord, 6)
-        .then((res) => setLiveSuggestions(res.suggestions))
-        .catch(() => setLiveSuggestions([]));
+        .then((res) => {
+          if (!current) return;
+          setTerms(res.suggestions.map((s) => s.term).filter((t) => t !== lastWord.toLowerCase()));
+        })
+        // Suggestions only save typing. Searching works without them.
+        .catch(() => current && setTerms([]));
     }, 180);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [lastWord]);
 
-    return () => window.clearTimeout(timer);
-  }, [inputValue]);
-
-  // Execute search when URL params change
   useEffect(() => {
-    const q = urlQuery.trim();
-    if (!q) {
+    setText(query);
+    if (!query) {
       setResults(null);
+      setError(null);
       return;
     }
-    setInputValue(q);
-    let active = true;
+    let current = true;
     setLoading(true);
     setError(null);
-
     api.search
-      .query(q, {
-        investigationId: urlInvId !== 'all' ? urlInvId : undefined,
-        recordType: urlRecordType,
-        entityType: urlEntityType,
-        fuzzy: urlFuzzy,
-        limit: 40,
+      .query(query, {
+        investigationId: caseId === 'all' ? undefined : caseId,
+        recordType: kind,
+        entityType,
+        fuzzy,
+        limit: LIMIT,
       })
       .then((res) => {
-        if (!active) return;
+        if (!current) return;
         setResults(res);
-        setHistory((prev) => {
-          const next = [q, ...prev.filter((item) => item.toLowerCase() !== q.toLowerCase())].slice(
-            0,
-            MAX_HISTORY_ITEMS,
-          );
+        setRecent((prev) => {
+          const next = [
+            query,
+            ...prev.filter((item) => item.toLowerCase() !== query.toLowerCase()),
+          ].slice(0, MAX_HISTORY_ITEMS);
           saveSearchHistory(next);
           return next;
         });
       })
       .catch((err) => {
-        if (active) {
-          setError(err instanceof ApiClientError ? err.message : 'Search request failed.');
-        }
+        if (!current) return;
+        setResults(null);
+        setError(errorText(err));
       })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
+      .finally(() => current && setLoading(false));
     return () => {
-      active = false;
+      current = false;
     };
-  }, [urlQuery, urlInvId, urlRecordType, urlEntityType, urlFuzzy]);
+  }, [attempt, caseId, entityType, fuzzy, kind, query]);
 
-  const updateSearchParams = (overrides: {
-    q?: string;
-    investigationId?: string;
-    recordType?: string;
-    entityType?: string;
-    fuzzy?: boolean;
-  }) => {
-    const nextQ = (overrides.q ?? inputValue).trim();
-    const nextInv = overrides.investigationId ?? urlInvId;
-    const nextRec = overrides.recordType ?? urlRecordType;
-    const nextEnt = overrides.entityType ?? urlEntityType;
-    const nextFuzzy = overrides.fuzzy ?? urlFuzzy;
+  const change = (next: Record<string, string>) =>
+    setParams((prev) => {
+      const merged = new URLSearchParams(prev);
+      for (const [key, value] of Object.entries(next)) {
+        if (!value || value === 'all') merged.delete(key);
+        else merged.set(key, value);
+      }
+      return merged;
+    });
 
-    const next: Record<string, string> = {};
-    if (nextQ) next.q = nextQ;
-    if (nextInv !== 'all') next.investigationId = nextInv;
-    if (nextRec !== 'all') next.recordType = nextRec;
-    if (nextEnt !== 'all') next.entityType = nextEnt;
-    if (!nextFuzzy) next.fuzzy = 'false';
-    setParams(next);
+  const search = (q: string) => {
+    setOpen(false);
+    setText(q);
+    change({ q: q.trim() });
   };
+  const complete = (term: string) => search(text.replace(/\S+$/, () => term));
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    setShowSuggestions(false);
-    const trimmed = inputValue.trim();
-    if (!trimmed) {
-      setError('Enter a keyword, quoted "exact phrase", or -excluded term to search.');
-      setParams({});
-      return;
+  const showTerms = open && terms.length > 0;
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!showTerms) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      setActive((prev) => (prev + step + terms.length + (prev < 0 && step < 0 ? 1 : 0)) % terms.length);
+    } else if (e.key === 'Escape') {
+      setOpen(false);
+    } else if (e.key === 'Enter' && terms[active]) {
+      e.preventDefault();
+      complete(terms[active]);
     }
-    setError(null);
-    updateSearchParams({ q: trimmed });
   };
 
-  const applySuggestionTerm = (term: string) => {
-    const parts = inputValue.trim().split(/\s+/);
-    parts[parts.length - 1] = term;
-    const nextQuery = parts.join(' ');
-    setInputValue(nextQuery);
-    setShowSuggestions(false);
-    updateSearchParams({ q: nextQuery });
-  };
+  const hits = results?.rankedResults ?? [];
+  const filtered = caseId !== 'all' || kind !== 'all' || entityType !== 'all';
 
   return (
-    <div className="space-y-5 max-w-[1320px] mx-auto">
+    <div className="space-y-5">
       <PageHeader
-        title="Global Search"
-        scope="global"
-        scopeLabel="Cross-Case Index"
-        description="Search investigations, extracted document text, entities, aliases, relationships, timeline events, hypotheses, and analyst notes with relevance ranking and typo recovery."
+        title="Search"
+        description="Looks through every case at once: names, notes, theories and the text inside your files."
       />
-
-      {/* Search Form & Filters */}
-      <Panel variant="elevated">
-        <form noValidate onSubmit={handleSubmit} className="space-y-3.5">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <Search className="h-4 w-4 text-[#7F8CA2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <Input
-                value={inputValue}
-                invalid={Boolean(error)}
-                onFocus={() => setShowSuggestions(true)}
-                onBlur={() => window.setTimeout(() => setShowSuggestions(false), 160)}
-                onKeyDown={(e) => {
-                  if (!showSuggestions || liveSuggestions.length === 0) return;
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setActiveSuggestionIdx((prev) => (prev + 1) % liveSuggestions.length);
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setActiveSuggestionIdx(
-                      (prev) => (prev - 1 + liveSuggestions.length) % liveSuggestions.length,
-                    );
-                  } else if (e.key === 'Escape') {
-                    setShowSuggestions(false);
-                    setActiveSuggestionIdx(-1);
-                  } else if (e.key === 'Enter' && activeSuggestionIdx >= 0) {
-                    const chosen = liveSuggestions[activeSuggestionIdx];
-                    if (chosen) {
-                      e.preventDefault();
-                      applySuggestionTerm(chosen.term);
-                      setActiveSuggestionIdx(-1);
-                    }
-                  }
-                }}
-                onChange={(e) => {
-                  setInputValue(e.target.value);
-                  setShowSuggestions(true);
-                  setActiveSuggestionIdx(-1);
-                  if (error) setError(null);
-                }}
-                placeholder='Search keywords, "exact phrase", -excluded term, aliases, or extracted text…'
-                className="pl-9"
-                autoFocus
-              />
-
-              {/* Live Index Suggestions Dropdown */}
-              {showSuggestions && liveSuggestions.length > 0 && (
-                <div
-                  role="listbox"
-                  aria-label="Indexed term suggestions"
-                  className="obscura-menu-animate obscura-menu-scroll absolute left-0 right-0 top-full mt-1.5 z-50 rounded-[9px] border border-[#2D3546] bg-[#141924] shadow-[0_20px_48px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.05)] p-1.5"
-                >
-                  <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[#7D8596]">
-                    Indexed term suggestions
-                  </p>
-                  <div className="space-y-0.5">
-                    {liveSuggestions.map((item, idx) => (
-                      <button
-                        key={item.term}
-                        type="button"
-                        role="option"
-                        aria-selected={idx === activeSuggestionIdx}
-                        onMouseEnter={() => setActiveSuggestionIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          applySuggestionTerm(item.term);
-                        }}
-                        className={`w-full flex items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                          idx === activeSuggestionIdx
-                            ? 'bg-[#1F2C43] text-[#F1F4FA] font-medium'
-                            : 'text-[#C2C9D6] hover:bg-[#1B2231] hover:text-[#E8EAF0]'
-                        }`}
-                      >
-                        <span dir="auto" className="font-mono">
-                          {item.term}
-                        </span>
-                        <span className="font-mono text-[10.5px] text-[#7D8596]">
-                          {item.documentFrequency} doc{item.documentFrequency === 1 ? '' : 's'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-            <Button type="submit" variant="primary" loading={loading} className="shrink-0">
-              Search
-            </Button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-            <Select
-              aria-label="Filter by investigation"
-              value={urlInvId}
-              options={invOptions}
-              onChange={(val) => updateSearchParams({ investigationId: val })}
+      <form
+        role="search"
+        noValidate
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          search(text);
+        }}
+        className="space-y-3"
+      >
+        <div className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-faint"
             />
-            <Select
-              aria-label="Filter by record type"
-              value={urlRecordType}
-              options={recordTypeOptions}
-              onChange={(val) =>
-                updateSearchParams({
-                  recordType: val,
-                  entityType: val !== 'all' && val !== 'entity' ? 'all' : urlEntityType,
-                })
-              }
+            <Input
+              autoFocus={!query}
+              role="combobox"
+              aria-label="Search all cases"
+              aria-expanded={showTerms}
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={showTerms && active >= 0 ? `${listId}-${active}` : undefined}
+              autoComplete="off"
+              value={text}
+              className="pl-9"
+              onBlur={() => setOpen(false)}
+              onKeyDown={onKeyDown}
+              onChange={(e) => {
+                setText(e.target.value);
+                setOpen(true);
+              }}
             />
-            <Select
-              aria-label="Filter by entity type"
-              value={urlEntityType}
-              options={entityTypeOptions}
-              disabled={urlRecordType !== 'all' && urlRecordType !== 'entity'}
-              onChange={(val) =>
-                updateSearchParams({
-                  recordType: val !== 'all' ? 'entity' : urlRecordType,
-                  entityType: val,
-                })
-              }
-            />
-            <Select
-              aria-label="Fuzzy matching mode"
-              value={urlFuzzy ? 'true' : 'false'}
-              options={fuzzyOptions}
-              onChange={(val) => updateSearchParams({ fuzzy: val === 'true' })}
-            />
-          </div>
-
-          {/* Search Syntax Guide */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px] text-[#8492A8]">
-            <span className="text-[#9AA7BC] font-medium">Syntax:</span>
-            <span>
-              <code className="rounded bg-[#0D1118] border border-[#232D3F] px-1.5 py-0.5 font-mono text-[11px] text-[#C5D1E3]">
-                &quot;exact phrase&quot;
-              </code>{' '}
-              adjacent words
-            </span>
-            <span>
-              <code className="rounded bg-[#0D1118] border border-[#232D3F] px-1.5 py-0.5 font-mono text-[11px] text-[#C5D1E3]">
-                -term
-              </code>{' '}
-              exclude matches
-            </span>
-            <span>
-              Fuzzy mode recovers minor spelling variations across indexed records
-            </span>
-          </div>
-
-          {/* Persistent Search History */}
-          {history.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-[#1E2635]">
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8492A8] mr-1">
-                <History className="h-3.5 w-3.5" />
-                Recent queries:
-              </span>
-              {history.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => {
-                    setInputValue(item);
-                    updateSearchParams({ q: item });
-                  }}
-                  dir="auto"
-                  className="rounded-[5px] border border-[#253044] bg-[#0D1118] px-2 py-0.5 font-mono text-[11px] text-[#B4C0D2] hover:border-[#6C9BF2] hover:text-[#F1F3F6] transition-colors cursor-pointer"
-                >
-                  {item}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => {
-                  setHistory([]);
-                  saveSearchHistory([]);
-                }}
-                aria-label="Clear search history"
-                className="ml-auto inline-flex items-center gap-1 text-[11px] text-[#8492A8] hover:text-[#F3969E] cursor-pointer"
+            {showTerms && (
+              <ul
+                id={listId}
+                role="listbox"
+                aria-label="Words in your cases"
+                className="animate-pop absolute inset-x-0 top-full z-50 mt-1.5 rounded-lg border border-line bg-surface p-1.5 shadow-pop"
               >
-                <X className="h-3 w-3" />
-                Clear
-              </button>
+                {terms.map((term, i) => (
+                  <li
+                    key={term}
+                    id={`${listId}-${i}`}
+                    role="option"
+                    aria-selected={i === active}
+                    dir="auto"
+                    onMouseEnter={() => setActive(i)}
+                    // Before blur, or the list would close without choosing anything.
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      complete(term);
+                    }}
+                    className={cn(
+                      'flex h-9 cursor-pointer items-center rounded-md px-3 text-sm',
+                      i === active && 'bg-accent-wash',
+                    )}
+                  >
+                    {term}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <Button type="submit" variant="primary" loading={loading}>
+            Search
+          </Button>
+        </div>
+        <div className="grid items-center gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <Select
+            aria-label="Case"
+            searchable
+            value={caseId}
+            options={[
+              { value: 'all', label: 'All cases' },
+              ...cases.map((c) => ({ value: c.id, label: c.title })),
+            ]}
+            onChange={(investigationId) => change({ investigationId })}
+          />
+          <Select
+            aria-label="Kind of record"
+            value={kind}
+            options={[
+              { value: 'all', label: 'Every kind of record' },
+              ...SEARCH_RECORD_TYPES.map((t) => ({ value: t, label: KINDS[t].many })),
+            ]}
+            onChange={(recordType) =>
+              change({ recordType, ...(recordType === 'entity' ? {} : { entityType: 'all' }) })
+            }
+          />
+          {kind === 'entity' && (
+            <Select
+              aria-label="Which people and things"
+              value={entityType}
+              options={[{ value: 'all', label: 'All of them' }, ...ENTITY_TYPE_OPTIONS]}
+              onChange={(next) => change({ entityType: next })}
+            />
+          )}
+          <Checkbox
+            checked={fuzzy}
+            onChange={(on) => change({ fuzzy: on ? '' : 'false' })}
+            label="Find similar spellings too"
+          />
+        </div>
+      </form>
+
+      {error && <LoadError message={error} onRetry={() => setAttempt((n) => n + 1)} />}
+      {loading && !results && <LoadingLine>Searching</LoadingLine>}
+
+      {!query && (
+        <div className="grid gap-8 pt-2 lg:grid-cols-2">
+          <section>
+            <h2 className="text-base font-semibold">Narrow it down</h2>
+            <dl className="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-sm">
+              <dt className="font-semibold">"berth 7 gate"</dt>
+              <dd className="text-soft">these words, next to each other</dd>
+              <dt className="font-semibold">albatross -crane</dt>
+              <dd className="text-soft">albatross, but nothing that mentions crane</dd>
+            </dl>
+          </section>
+          {recent.length > 0 && (
+            <section>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-base font-semibold">Recent searches</h2>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setRecent([]);
+                    saveSearchHistory([]);
+                  }}
+                >
+                  Forget these
+                </Button>
+              </div>
+              <ul className="mt-1">
+                {recent.map((item) => (
+                  <li key={item} className="border-t border-line">
+                    <button
+                      type="button"
+                      dir="auto"
+                      onClick={() => search(item)}
+                      className="w-full py-2 text-left text-sm font-medium text-accent hover:underline"
+                    >
+                      {item}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+
+      {results && query && (
+        <div className={cn('space-y-4 transition-opacity', loading && 'opacity-60')}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p role="status" className="text-sm text-soft">
+              {hits.length === 0
+                ? 'Nothing found.'
+                : results.stats.totalHits > hits.length
+                  ? `The best ${hits.length} of ${results.stats.totalHits} results.`
+                  : `${plural(results.stats.totalHits, 'result')}.`}
+            </p>
+            {hits.length > 1 && (
+              <SegmentedControl
+                ariaLabel="Order"
+                value={view}
+                options={VIEWS}
+                onChange={setView}
+              />
+            )}
+          </div>
+
+          {hits.length === 0 && (
+            <div className="max-w-[65ch] space-y-3 text-sm">
+              <p>
+                {!fuzzy
+                  ? 'Only exact spellings were searched.'
+                  : filtered
+                    ? 'Only part of your cases was searched.'
+                    : 'Try fewer words, or only the beginning of a name.'}
+              </p>
+              {!fuzzy ? (
+                <Button size="sm" onClick={() => change({ fuzzy: '' })}>
+                  Find similar spellings too
+                </Button>
+              ) : (
+                filtered && (
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      change({ investigationId: 'all', recordType: 'all', entityType: 'all' })
+                    }
+                  >
+                    Search everything
+                  </Button>
+                )
+              )}
             </div>
           )}
-        </form>
-      </Panel>
 
-      {error && (
-        <NoticeBanner tone="danger" role="alert">
-          {error}
-        </NoticeBanner>
-      )}
-
-      {!results && !loading && (
-        <Panel>
-          <EmptyState
-            compact
-            icon={<Search className="h-5 w-5" />}
-            title="Search across your investigative workspace"
-            description='Enter keywords, quoted "exact phrases", or -excluded terms to query extracted document text, entities, aliases, timeline events, relationships, hypotheses, and analyst notes.'
-          />
-        </Panel>
-      )}
-
-      {results && (
-        <div className="space-y-4">
-          {/* Search Telemetry & View Mode Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#232C3D] bg-[#131821] px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#9AA7BC]">
-              <span>
-                <strong className="font-mono text-[#F1F3F6]">{results.stats.totalHits}</strong> hit
-                {results.stats.totalHits === 1 ? '' : 's'} for{' '}
-                <span dir="auto" className="font-mono text-[#9EC1FA]">
-                  &quot;{results.query}&quot;
-                </span>
-              </span>
-              <span className="font-mono text-[11px] text-[#8492A8]">
-                {results.stats.indexedDocuments} indexed docs
-              </span>
-              <span className="font-mono text-[11px] text-[#8492A8]">
-                {results.stats.queryTimeMs}ms
-              </span>
-              {results.stats.phraseMatchCount > 0 && (
-                <span className="font-mono text-[11px] text-[#6FD6B2]">
-                  {results.stats.phraseMatchCount} phrase match
-                  {results.stats.phraseMatchCount === 1 ? '' : 'es'}
-                </span>
-              )}
-              {results.stats.fuzzyHitCount > 0 && (
-                <span className="font-mono text-[11px] text-[#F0C479]">
-                  {results.stats.fuzzyHitCount} fuzzy recover
-                  {results.stats.fuzzyHitCount === 1 ? 'y' : 'ies'}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1 rounded-[6px] border border-[#232D3F] bg-[#0D1118] p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewMode('ranked')}
-                className={`rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
-                  viewMode === 'ranked'
-                    ? 'bg-[#1C273A] text-[#F1F3F6]'
-                    : 'text-[#8F9CB1] hover:text-[#E4EAF3]'
-                }`}
-              >
-                Relevance Ranked
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('grouped')}
-                className={`rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
-                  viewMode === 'grouped'
-                    ? 'bg-[#1C273A] text-[#F1F3F6]'
-                    : 'text-[#8F9CB1] hover:text-[#E4EAF3]'
-                }`}
-              >
-                Grouped by Type
-              </button>
-            </div>
-          </div>
-
-          {/* Query Suggestions */}
           {results.suggestions.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="inline-flex items-center gap-1 text-[11.5px] text-[#8F9CB1]">
-                <Sparkles className="h-3.5 w-3.5 text-[#7CA7F4]" />
-                Related indexed terms:
-              </span>
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span className="text-soft">Related words:</span>
               {results.suggestions.map((term) => (
                 <button
                   key={term}
                   type="button"
-                  onClick={() => {
-                    setInputValue(term);
-                    updateSearchParams({ q: term });
-                  }}
                   dir="auto"
-                  className="rounded-[5px] border border-[#28364F] bg-[#131A26] px-2 py-0.5 font-mono text-[11px] text-[#B4C8EA] hover:border-[#6C9BF2] hover:text-[#F1F3F6] transition-colors cursor-pointer"
+                  onClick={() => search(term)}
+                  className="min-h-8 font-medium text-accent hover:underline"
                 >
                   {term}
                 </button>
               ))}
-            </div>
+            </p>
           )}
 
-          {/* VIEW 1: UNIFIED BM25F RELEVANCE RANKED */}
-          {viewMode === 'ranked' && (
-            <Panel
-              title={`Relevance-Ranked Results (${results.rankedResults.length})`}
-              subtitle="Ordered by field-weighted term relevance, phrase proximity, and typo edit distance."
-              noPadding
-            >
-              {results.rankedResults.length === 0 ? (
-                <div className="p-5">
-                  <EmptyState
-                    compact
-                    icon={<Search className="h-5 w-5" />}
-                    title="No matching records found"
-                    description={
-                      results.fuzzyEnabled
-                        ? 'Try broadening your query, clearing scope filters, or selecting a related term above.'
-                        : 'Spelling tolerance is disabled. Switch to "Exact + Fuzzy Matching" to catch minor spelling variations.'
-                    }
-                  />
-                </div>
-              ) : (
-                <div className="divide-y divide-[#1D2534]">
-                  {results.rankedResults.map((hit) => (
-                    <Link
-                      key={`${hit.recordType}-${hit.id}`}
-                      to={hitDestination(hit)}
-                      className="block px-4 py-3.5 hover:bg-[#171E2B] transition-colors"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <Badge tone="violet">{formatCategoryLabel(hit.recordType)}</Badge>
-                          {hit.entityType && (
-                            <Badge tone="neutral">{formatCategoryLabel(hit.entityType)}</Badge>
-                          )}
-                          {hit.evidenceType && (
-                            <Badge tone="neutral">{formatCategoryLabel(hit.evidenceType)}</Badge>
-                          )}
-                          {hit.epistemicLabel && (
-                            <EpistemicBadge category={hit.epistemicLabel} compact />
-                          )}
-                          <span dir="auto" className="text-[13px] font-semibold text-[#F1F3F6]">
-                            {hit.title}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Badge tone={matchKindTone(hit.matchKind)} mono>
-                            {hit.matchKind} · {hit.score.toFixed(2)}
-                          </Badge>
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#8492A8]">
-                            <Clock className="h-3 w-3" />
-                            {formatRelativeTime(hit.timestamp)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <p dir="auto" className="mt-1.5 text-xs leading-relaxed text-[#B2BDD0]">
-                        <HighlightedText segments={hit.highlights} fallback={hit.excerpt} />
-                      </p>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10.5px] text-[#7D8BA1]">
-                        <span dir="auto">Case: {hit.investigationTitle}</span>
-                        {hit.matchedFields.length > 0 && (
-                          <span>Fields: {hit.matchedFields.join(', ')}</span>
-                        )}
-                        {hit.matchedTerms.length > 0 && (
-                          <span>Terms: {hit.matchedTerms.join(', ')}</span>
-                        )}
-                      </div>
-                    </Link>
+          {hits.length > 0 &&
+            (view === 'best' ? (
+              <Panel noPadding>
+                <ul>
+                  {hits.map((hit) => (
+                    <Hit key={`${hit.recordType}-${hit.id}`} hit={hit} />
                   ))}
-                </div>
-              )}
-            </Panel>
-          )}
-
-          {/* VIEW 2: GROUPED BY RECORD CATEGORY */}
-          {viewMode === 'grouped' && (
-            <div className="space-y-4">
-              <Panel title={`Investigations (${results.investigations.length})`} noPadding>
-                {results.investigations.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching investigations.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.investigations.map((inv) => (
-                      <Link
-                        key={inv.id}
-                        to={`/investigations/${inv.id}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[#E6EAF0]">{inv.title}</span>
-                          <Badge tone={statusTone(inv.status)} mono>
-                            {inv.status}
-                          </Badge>
-                        </div>
-                        {inv.description && (
-                          <p className="mt-1 text-xs text-[#8996AB] line-clamp-2">
-                            {inv.description}
-                          </p>
-                        )}
-                      </Link>
-                    ))}
-                  </div>
-                )}
+                </ul>
               </Panel>
+            ) : (
+              SEARCH_RECORD_TYPES.map((type) => {
+                const group = hits.filter((hit) => hit.recordType === type);
+                if (group.length === 0) return null;
+                return (
+                  <section key={type}>
+                    <h2 className="mb-2 text-base font-semibold">
+                      {KINDS[type].many} ({group.length})
+                    </h2>
+                    <Panel noPadding>
+                      <ul>
+                        {group.map((hit) => (
+                          <Hit key={hit.id} hit={hit} />
+                        ))}
+                      </ul>
+                    </Panel>
+                  </section>
+                );
+              })
+            ))}
 
-              <Panel title={`Evidence & Extracted Content (${results.evidence.length})`} noPadding>
-                {results.evidence.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching evidence items.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.evidence.map((ev) => (
-                      <Link
-                        key={ev.id}
-                        to={`/evidence?investigationId=${ev.investigationId}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#E6EAF0]">{ev.title}</span>
-                            <Badge tone="info" mono>
-                              {formatCategoryLabel(ev.evidenceType)}
-                            </Badge>
-                          </div>
-                          <span className="text-[11px] text-[#6D798E]">
-                            {ev.investigationTitle} · {formatRelativeTime(ev.importedAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-[#98A4B9]">
-                          <HighlightedText segments={ev.highlights} fallback={ev.excerpt} />
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
+          {results.auditEvents.length > 0 && (
+            <details>
+              <summary className="text-base font-semibold">
+                In the activity log ({results.auditEvents.length})
+              </summary>
+              <Panel noPadding className="mt-2">
+                {results.auditEvents.map((evt) => (
+                  <AuditEventRow key={evt.id} event={evt} />
+                ))}
               </Panel>
-
-              <Panel title={`Entities & Aliases (${results.entities.length})`} noPadding>
-                {results.entities.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching entities.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.entities.map((ent) => (
-                      <Link
-                        key={ent.id}
-                        to={`/graph?investigationId=${ent.investigationId}&focus=${ent.id}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#E6EAF0]">{ent.name}</span>
-                            <Badge tone="violet" mono>
-                              {formatCategoryLabel(ent.entityType)}
-                            </Badge>
-                          </div>
-                          <span className="text-[11px] text-[#6D798E]">
-                            {ent.investigationTitle} · {formatRelativeTime(ent.updatedAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-[#98A4B9]">
-                          <HighlightedText segments={ent.highlights} fallback={ent.excerpt} />
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-
-              <Panel title={`Relationships (${results.relationships.length})`} noPadding>
-                {results.relationships.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching relationships.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.relationships.map((rel) => (
-                      <Link
-                        key={rel.id}
-                        to={`/graph?investigationId=${rel.investigationId}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#E6EAF0]">
-                              {rel.sourceEntityName} → {rel.targetEntityName}
-                            </span>
-                            <Badge tone="info" mono>
-                              {rel.relationshipType}
-                            </Badge>
-                          </div>
-                          <span className="text-[11px] text-[#6D798E]">
-                            {rel.investigationTitle} · {formatRelativeTime(rel.updatedAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-[#98A4B9]">
-                          <HighlightedText segments={rel.highlights} fallback={rel.excerpt} />
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-
-              <Panel title={`Timeline Events (${results.events.length})`} noPadding>
-                {results.events.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching timeline events.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.events.map((evt) => (
-                      <Link
-                        key={evt.id}
-                        to={`/timeline?investigationId=${evt.investigationId}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#E6EAF0]">{evt.title}</span>
-                            <Badge tone="info" mono>
-                              {formatCategoryLabel(evt.category)}
-                            </Badge>
-                          </div>
-                          <span className="text-[11px] text-[#6D798E]">
-                            {evt.investigationTitle} ·{' '}
-                            {evt.rawDateText ?? evt.startTimestamp ?? 'Unknown date'}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-[#98A4B9]">
-                          <HighlightedText segments={evt.highlights} fallback={evt.excerpt} />
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-
-              <Panel title={`Hypotheses (${results.hypotheses?.length ?? 0})`} noPadding>
-                {!results.hypotheses || results.hypotheses.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching hypotheses.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.hypotheses.map((hyp) => (
-                      <Link
-                        key={hyp.id}
-                        to={`/hypotheses?investigationId=${hyp.investigationId}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span dir="auto" className="text-xs font-semibold text-[#F1F3F6]">
-                              {hyp.title}
-                            </span>
-                            <EpistemicBadge category={hyp.epistemicCategory} compact />
-                            <Badge tone="neutral" mono>
-                              {hyp.status.replace('_', ' ')}
-                            </Badge>
-                          </div>
-                          <span className="text-[11px] text-[#6D798E]">
-                            {hyp.investigationTitle} · {formatRelativeTime(hyp.updatedAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-[#98A4B9]">
-                          <HighlightedText segments={hyp.highlights} fallback={hyp.excerpt} />
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-
-              <Panel title={`Analyst Notes (${results.notes.length})`} noPadding>
-                {results.notes.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching analyst notes.</p>
-                ) : (
-                  <div className="divide-y divide-[#19202C]">
-                    {results.notes.map((note) => (
-                      <Link
-                        key={note.id}
-                        to={`/investigations/${note.investigationId}`}
-                        className="block px-4 py-3 hover:bg-[#121721] transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span dir="auto" className="text-xs font-semibold text-[#F1F3F6]">
-                              {note.title}
-                            </span>
-                            <EpistemicBadge category={note.epistemicLabel} compact />
-                          </div>
-                          <span className="text-[11px] text-[#6D798E]">
-                            {note.investigationTitle} · {formatRelativeTime(note.updatedAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-[#98A4B9]">
-                          <HighlightedText segments={note.highlights} fallback={note.excerpt} />
-                        </p>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-
-              <Panel title={`Audit Trail Matches (${results.auditEvents.length})`} noPadding>
-                {results.auditEvents.length === 0 ? (
-                  <p className="p-4 text-xs text-[#6B778C]">No matching audit events.</p>
-                ) : (
-                  results.auditEvents.map((evt) => <AuditEventRow key={evt.id} event={evt} />)
-                )}
-              </Panel>
-            </div>
+            </details>
           )}
         </div>
       )}

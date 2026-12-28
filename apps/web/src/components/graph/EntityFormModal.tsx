@@ -1,17 +1,12 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Plus, Trash2, Users } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import {
-  CONFIDENCE_LEVELS,
   createEntitySchema,
-  ENTITY_TYPES,
-  formatCategoryLabel,
-  SOURCE_RELIABILITY_LEVELS,
   updateEntitySchema,
   type ConfidenceLevel,
   type EntityDetail,
   type EntitySummary,
   type EntityType,
-  type InvestigationSummary,
   type SourceReliabilityLevel,
 } from '@obscura/shared';
 import {
@@ -24,174 +19,126 @@ import {
   Select,
   TagInput,
   Textarea,
-  type SelectOption,
 } from '@obscura/ui';
 import { api, ApiClientError } from '../../api/client.js';
+import {
+  CONFIDENCE_LABELS,
+  labelOptions,
+  RELIABILITY_LABELS,
+  splitList,
+} from '../../lib/labels.js';
+import { errorText, notifyDone } from '../../lib/notify.js';
 import {
   extractApiFieldErrors,
   extractZodFieldErrors,
   type FieldErrorMap,
 } from '../../lib/validation.js';
-import { useToastStore } from '../../stores/ui-store.js';
+import { ENTITY_TYPE_OPTIONS } from './graph-palette.js';
 
-interface EntityFormModalProps {
-  open: boolean;
-  onClose: () => void;
-  investigationId?: string;
-  investigations?: InvestigationSummary[];
-  existing?: EntitySummary | null;
-  onSaved: (entity: EntityDetail) => void;
-}
+type AttributeValue = string | number | boolean | null;
 
 interface AttributeRow {
   key: string;
   value: string;
+  /** Numbers and yes/no values stay what they were unless the text is changed. */
+  original?: AttributeValue;
 }
 
-const EMPTY_INVESTIGATIONS: InvestigationSummary[] = [];
+const asText = (value: unknown) => (value === null || value === undefined ? '' : String(value));
 
 export function EntityFormModal({
   open,
   onClose,
   investigationId,
-  investigations = EMPTY_INVESTIGATIONS,
   existing,
   onSaved,
-}: EntityFormModalProps) {
-  const pushToast = useToastStore((s) => s.push);
-
-  const [selectedInvId, setSelectedInvId] = useState(investigationId ?? '');
+}: {
+  open: boolean;
+  onClose: () => void;
+  investigationId: string;
+  existing?: EntitySummary | null;
+  onSaved: (entity: EntityDetail) => void;
+}) {
   const [name, setName] = useState('');
   const [entityType, setEntityType] = useState<EntityType>('person');
-  const [aliasesRaw, setAliasesRaw] = useState('');
+  const [aliases, setAliases] = useState('');
   const [description, setDescription] = useState('');
   const [confidence, setConfidence] = useState<ConfidenceLevel>('unassessed');
-  const [sourceReliability, setSourceReliability] = useState<SourceReliabilityLevel>('unassessed');
-  const [tagsRaw, setTagsRaw] = useState('');
-  const [attrRows, setAttrRows] = useState<AttributeRow[]>([]);
-  const [submitting, setSubmitting] = useState(false);
+  const [reliability, setReliability] = useState<SourceReliabilityLevel>('unassessed');
+  const [tags, setTags] = useState('');
+  const [rows, setRows] = useState<AttributeRow[]>([]);
+  const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>({});
-
-  const invOptions = useMemo<SelectOption[]>(
-    () => investigations.map((i) => ({ value: i.id, label: i.title })),
-    [investigations],
-  );
-  const typeOptions = useMemo<SelectOption[]>(
-    () => ENTITY_TYPES.map((t) => ({ value: t, label: formatCategoryLabel(t) })),
-    [],
-  );
-  const confidenceOptions = useMemo<SelectOption[]>(
-    () => CONFIDENCE_LEVELS.map((c) => ({ value: c, label: formatCategoryLabel(c) })),
-    [],
-  );
-  const reliabilityOptions = useMemo<SelectOption[]>(
-    () => SOURCE_RELIABILITY_LEVELS.map((r) => ({ value: r, label: formatCategoryLabel(r) })),
-    [],
-  );
+  const [errors, setErrors] = useState<FieldErrorMap>({});
 
   useEffect(() => {
     if (!open) return;
     setFormError(null);
-    setFieldErrors({});
-    if (existing) {
-      setSelectedInvId(existing.investigationId);
-      setName(existing.name);
-      setEntityType(existing.entityType);
-      setAliasesRaw(existing.aliases.join(', '));
-      setDescription(existing.description);
-      setConfidence(existing.confidence);
-      setSourceReliability(existing.sourceReliability);
-      setTagsRaw(existing.tags.map((t) => t.name).join(', '));
-      setAttrRows(
-        Object.entries(existing.attributes ?? {}).map(([key, val]) => ({
-          key,
-          value: val === null || val === undefined ? '' : String(val),
-        })),
-      );
-    } else {
-      setSelectedInvId(investigationId ?? investigations[0]?.id ?? '');
-      setName('');
-      setEntityType('person');
-      setAliasesRaw('');
-      setDescription('');
-      setConfidence('unassessed');
-      setSourceReliability('unassessed');
-      setTagsRaw('');
-      setAttrRows([]);
-    }
-  }, [open, existing?.id, investigationId]);
+    setErrors({});
+    setName(existing?.name ?? '');
+    setEntityType(existing?.entityType ?? 'person');
+    setAliases(existing?.aliases.join(', ') ?? '');
+    setDescription(existing?.description ?? '');
+    setConfidence(existing?.confidence ?? 'unassessed');
+    setReliability(existing?.sourceReliability ?? 'unassessed');
+    setTags(existing?.tags.map((t) => t.name).join(', ') ?? '');
+    setRows(
+      Object.entries(existing?.attributes ?? {}).map(([key, value]) => ({
+        key,
+        value: asText(value),
+        original: value as AttributeValue,
+      })),
+    );
+    // Only when it opens: a refresh behind the form must not undo what is being typed.
+  }, [open, existing?.id]);
 
-  const handleSubmit = async (e: FormEvent) => {
+  const change = (index: number, patch: Partial<AttributeRow>) =>
+    setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+
+  const save = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-
-    const targetInvId = existing?.investigationId ?? investigationId ?? selectedInvId;
-    if (!targetInvId) {
-      setFieldErrors({ investigationId: 'Select an investigation for this entity.' });
-      return;
+    const attributes: Record<string, AttributeValue> = {};
+    for (const row of rows) {
+      const key = row.key.trim();
+      if (!key) continue;
+      const value = row.value.trim();
+      attributes[key] =
+        row.original !== undefined && asText(row.original) === value ? row.original : value;
     }
-
-    const aliases = aliasesRaw
-      .split(',')
-      .map((a) => a.trim())
-      .filter(Boolean);
-    const tags = tagsRaw
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean);
-
-    const attributes: Record<string, string | number | boolean | null> = {};
-    for (const row of attrRows) {
-      const k = row.key.trim();
-      if (k) {
-        attributes[k] = row.value.trim();
-      }
-    }
-
     const candidate = {
       name,
       entityType,
-      aliases,
+      aliases: splitList(aliases),
       description,
       attributes,
       confidence,
-      sourceReliability,
-      tags,
+      sourceReliability: reliability,
+      tags: splitList(tags),
     };
 
-    const parsed = existing
-      ? updateEntitySchema.safeParse(candidate)
-      : createEntitySchema.safeParse(candidate);
+    setErrors({});
+    const invalid = (existing ? updateEntitySchema : createEntitySchema).safeParse(candidate);
+    if (!invalid.success) return setErrors(extractZodFieldErrors(invalid));
 
-    if (!parsed.success) {
-      setFieldErrors(extractZodFieldErrors(parsed));
-      return;
-    }
-
-    setFieldErrors({});
-    setSubmitting(true);
+    setSaving(true);
     try {
       const saved = existing
-        ? await api.entities.update(targetInvId, existing.id, parsed.data)
-        : await api.entities.create(targetInvId, parsed.data as any);
-      pushToast({
-        tone: 'success',
-        title: existing ? 'Entity updated' : 'Entity created',
-        description: `"${saved.name}" saved and logged.`,
-      });
+        ? await api.entities.update(
+            investigationId,
+            existing.id,
+            updateEntitySchema.parse(candidate),
+          )
+        : await api.entities.create(investigationId, createEntitySchema.parse(candidate));
+      notifyDone(existing ? 'Changes saved' : 'Added to the case', saved.name);
       onSaved(saved);
       onClose();
     } catch (err) {
-      if (err instanceof ApiClientError) {
-        const fields = extractApiFieldErrors(err);
-        if (Object.keys(fields).length > 0) setFieldErrors(fields);
-        else setFormError(err.message);
-      } else {
-        setFormError('Unable to save entity.');
-      }
+      const fields = err instanceof ApiClientError ? extractApiFieldErrors(err) : {};
+      if (Object.keys(fields).length > 0) setErrors(fields);
+      else setFormError(errorText(err));
     } finally {
-      setSubmitting(false);
+      setSaving(false);
     }
   };
 
@@ -199,213 +146,133 @@ export function EntityFormModal({
     <Modal
       open={open}
       onClose={onClose}
-      eyebrow={existing ? 'ENTITY DOSSIER UPDATE' : 'INTELLIGENCE NODE'}
-      icon={<Users className="h-4.5 w-4.5" />}
-      accent="violet"
-      title={existing ? 'Edit Entity Metadata' : 'Create Investigative Entity'}
-      subtitle="Typed nodes represent people, organizations, locations, vessels, devices, accounts, or claims inside an investigation."
+      title={existing ? `Edit ${existing.name}` : 'Add a person or thing'}
       maxWidthClass="max-w-2xl"
-      footerHint={<span>Indexed for graph &amp; global search</span>}
       footer={
         <>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            type="submit"
-            form="entity-form"
-            loading={submitting}
-          >
-            {existing ? 'Save Entity' : 'Create Entity'}
+          <Button variant="primary" size="sm" type="submit" form="entity-form" loading={saving}>
+            {existing ? 'Save changes' : 'Add to case'}
           </Button>
         </>
       }
     >
-      <form id="entity-form" noValidate onSubmit={handleSubmit} className="space-y-4">
+      <form id="entity-form" noValidate onSubmit={(e) => void save(e)} className="space-y-5">
         {formError && (
           <NoticeBanner tone="danger" role="alert">
             {formError}
           </NoticeBanner>
         )}
-
-        {/* Section 01: Entity Identity */}
-        <FormSection
-          index="01"
-          title="Entity Identity"
-          description="Primary name, node type classification, and known aliases or external identifiers."
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" htmlFor="ent-name" error={errors.name}>
+            <Input
+              id="ent-name"
+              value={name}
+              autoFocus
+              invalid={Boolean(errors.name)}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          <Field label="Kind" htmlFor="ent-type">
+            <Select
+              id="ent-type"
+              aria-label="Kind"
+              value={entityType}
+              options={ENTITY_TYPE_OPTIONS}
+              onChange={(val) => setEntityType(val as EntityType)}
+            />
+          </Field>
+        </div>
+        <Field
+          label="Also known as"
+          htmlFor="ent-aliases"
+          hint="Other names, registrations or numbers. Press Enter after each."
+          error={errors.aliases}
         >
-          {!existing && !investigationId && (
-            <Field
-              label="Target Investigation"
-              htmlFor="ent-inv"
-              required
-              error={fieldErrors.investigationId}
-            >
-              <Select
-                id="ent-inv"
-                aria-label="Target Investigation"
-                value={selectedInvId}
-                options={invOptions}
-                invalid={Boolean(fieldErrors.investigationId)}
-                onChange={(val) => {
-                  setSelectedInvId(val);
-                  setFieldErrors((p) => ({ ...p, investigationId: '' }));
-                }}
-              />
-            </Field>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Entity Name" htmlFor="ent-name" required error={fieldErrors.name}>
-              <Input
-                id="ent-name"
-                value={name}
-                invalid={Boolean(fieldErrors.name)}
-                aria-required="true"
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: '' }));
-                }}
-                placeholder="e.g., Viktor Kroll or Meridian Holdings"
-                autoFocus
-              />
-            </Field>
-
-            <Field label="Node Type" htmlFor="ent-type">
-              <Select
-                id="ent-type"
-                aria-label="Node Type"
-                value={entityType}
-                options={typeOptions}
-                onChange={(val) => setEntityType(val as EntityType)}
-              />
-            </Field>
-          </div>
-
-          <Field
-            label="Aliases & Known Identifiers"
-            htmlFor="ent-aliases"
-            hint="Press Enter or comma to add each alias, IMO, registration, or handle."
-            error={fieldErrors.aliases}
-          >
-            <TagInput
-              id="ent-aliases"
-              value={aliasesRaw}
-              onChange={setAliasesRaw}
-              placeholder="e.g., V. Kroll, IMO-9481204, +44-20-5550"
+          <TagInput
+            id="ent-aliases"
+            value={aliases}
+            onChange={setAliases}
+            placeholder="Another name"
+          />
+        </Field>
+        <Field label="Description" htmlFor="ent-desc" error={errors.description}>
+          <Textarea
+            id="ent-desc"
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="How sure are you of this?" htmlFor="ent-conf">
+            <Select
+              id="ent-conf"
+              aria-label="How sure are you of this?"
+              value={confidence}
+              options={labelOptions(CONFIDENCE_LABELS)}
+              onChange={(val) => setConfidence(val as ConfidenceLevel)}
             />
           </Field>
-        </FormSection>
+          <Field label="How reliable is the source?" htmlFor="ent-rel">
+            <Select
+              id="ent-rel"
+              aria-label="How reliable is the source?"
+              value={reliability}
+              options={labelOptions(RELIABILITY_LABELS)}
+              onChange={(val) => setReliability(val as SourceReliabilityLevel)}
+            />
+          </Field>
+        </div>
+        <Field label="Tags" htmlFor="ent-tags" error={errors.tags}>
+          <TagInput id="ent-tags" value={tags} onChange={setTags} />
+        </Field>
 
-        {/* Section 02: Assessment & Context */}
         <FormSection
-          index="02"
-          title="Assessment & Context"
-          description="Record analytical confidence, source reliability, and investigative background."
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Confidence Assessment" htmlFor="ent-conf">
-              <Select
-                id="ent-conf"
-                aria-label="Confidence Assessment"
-                value={confidence}
-                options={confidenceOptions}
-                onChange={(val) => setConfidence(val as ConfidenceLevel)}
-              />
-            </Field>
-
-            <Field label="Source Reliability" htmlFor="ent-rel">
-              <Select
-                id="ent-rel"
-                aria-label="Source Reliability"
-                value={sourceReliability}
-                options={reliabilityOptions}
-                onChange={(val) => setSourceReliability(val as SourceReliabilityLevel)}
-              />
-            </Field>
-          </div>
-
-          <Field label="Description" htmlFor="ent-desc">
-            <Textarea
-              id="ent-desc"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Background context, role in investigation, and identifying details…"
-              rows={3}
-            />
-          </Field>
-
-          <Field label="Tags" htmlFor="ent-tags" error={fieldErrors.tags}>
-            <TagInput
-              id="ent-tags"
-              value={tagsRaw}
-              onChange={setTagsRaw}
-              placeholder="broker, key-subject, vessel"
-            />
-          </Field>
-        </FormSection>
-
-        {/* Section 03: Structured Attributes */}
-        <FormSection
-          index="03"
-          title={`Structured Attributes (${attrRows.length})`}
-          description="Key-value fields evaluated by entity search and contradiction detection rules."
+          title="Other details"
+          description="Facts such as a phone number or a registration. Conflict checks compare details that share a name."
           action={
             <Button
-              variant="secondary"
               size="xs"
-              leftIcon={<Plus className="h-3 w-3" />}
-              onClick={() => setAttrRows((prev) => [...prev, { key: '', value: '' }])}
+              leftIcon={<Plus className="h-3.5 w-3.5" />}
+              onClick={() => setRows((prev) => [...prev, { key: '', value: '' }])}
             >
-              Add Attribute
+              Add a detail
             </Button>
           }
         >
-          {attrRows.length === 0 ? (
-            <p className="text-xs text-[#7B8395]">
-              No structured attributes added yet (e.g., <code className="font-mono text-[#B0B8C7]">registration_id</code>,{' '}
-              <code className="font-mono text-[#B0B8C7]">jurisdiction</code>,{' '}
-              <code className="font-mono text-[#B0B8C7]">ip_address</code>).
+          {errors.attributes && (
+            <p role="alert" className="text-xs font-medium text-bad">
+              {errors.attributes}
             </p>
-          ) : (
-            <div className="space-y-2">
-              {attrRows.map((row, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <Input
-                    value={row.key}
-                    onChange={(e) =>
-                      setAttrRows((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
-                      )
-                    }
-                    placeholder="attribute_key"
-                    className="font-mono text-xs"
-                  />
-                  <Input
-                    value={row.value}
-                    onChange={(e) =>
-                      setAttrRows((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, value: e.target.value } : item,
-                        ),
-                      )
-                    }
-                    placeholder="value"
-                  />
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Remove attribute row"
-                    onClick={() => setAttrRows((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-[#F2939F]" />
-                  </Button>
-                </div>
-              ))}
-            </div>
           )}
+          {rows.map((row, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <Input
+                value={row.key}
+                aria-label={`Detail ${i + 1}, name`}
+                placeholder="phone"
+                onChange={(e) => change(i, { key: e.target.value })}
+              />
+              <Input
+                value={row.value}
+                aria-label={`Detail ${i + 1}, value`}
+                placeholder="Value"
+                onChange={(e) => change(i, { value: e.target.value })}
+              />
+              <Button
+                variant="ghost"
+                size="xs"
+                className="w-8 shrink-0 px-0"
+                aria-label={`Remove detail ${row.key || i + 1}`}
+                onClick={() => setRows((prev) => prev.filter((_, j) => j !== i))}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </div>
+          ))}
         </FormSection>
       </form>
     </Modal>

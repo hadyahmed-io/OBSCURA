@@ -11,6 +11,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-mono": "6.0.0",
+    "@fontsource-variable/atkinson-hyperlegible-next": "6.0.0",
+    "@fontsource-variable/noto-sans-arabic": "6.0.0",
     "@obscura/core": "workspace:*",
     "@obscura/shared": "workspace:*",
     "@obscura/ui": "workspace:*",

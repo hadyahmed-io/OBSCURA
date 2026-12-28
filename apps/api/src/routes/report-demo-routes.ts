@@ -7,6 +7,7 @@ import {
 } from '@obscura/shared';
 import type { DemoService } from '../services/demo-service.js';
 import type { ReportService } from '../services/report-service.js';
+import { attachmentDisposition } from '../utils/http.js';
 
 export function registerReportAndDemoRoutes(
   app: FastifyInstance,
@@ -39,11 +40,9 @@ export function registerReportAndDemoRoutes(
         recordAudit: true,
         format: 'json',
       });
-      const safeBase = sanitizeFilename(
-        report.summary.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 60) || 'report',
-      );
+      const filename = sanitizeFilename(`${report.summary.title.slice(0, 80)} - report.json`);
       reply.header('Content-Type', 'application/json; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="obscura-report-${safeBase}.json"`);
+      reply.header('Content-Disposition', attachmentDisposition(filename));
       reply.header('X-Content-Type-Options', 'nosniff');
       return reply.send(JSON.stringify(report, null, 2));
     },
@@ -62,7 +61,7 @@ export function registerReportAndDemoRoutes(
         sections,
       );
       reply.header('Content-Type', 'application/pdf');
-      reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+      reply.header('Content-Disposition', attachmentDisposition(filename));
       reply.header('Content-Length', String(bytes.byteLength));
       reply.header('X-Content-Type-Options', 'nosniff');
       reply.header('Cache-Control', 'no-store');
@@ -79,17 +78,11 @@ export function registerReportAndDemoRoutes(
       const params = request.params as { id: string };
       const id = uuidSchema.parse(params.id);
       const archive = await reportService.exportBackup(request.authSession!.user.id, id);
-      const safeBase = sanitizeFilename(
-        archive.payload.investigation.title
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .slice(0, 50) || 'case',
+      const filename = sanitizeFilename(
+        `${archive.payload.investigation.title.slice(0, 80)} - backup.json`,
       );
       reply.header('Content-Type', 'application/json; charset=utf-8');
-      reply.header(
-        'Content-Disposition',
-        `attachment; filename="obscura-backup-${safeBase}.json"`,
-      );
+      reply.header('Content-Disposition', attachmentDisposition(filename));
       reply.header('X-Content-Type-Options', 'nosniff');
       return reply.send(JSON.stringify(archive, null, 2));
     },
@@ -97,7 +90,7 @@ export function registerReportAndDemoRoutes(
 
   app.post(
     '/api/v1/investigations/restore',
-    { preHandler: requireAuth },
+    { bodyLimit: 64 * 1024 * 1024, preHandler: requireAuth },
     async (request, reply) => {
       const rawBody = request.body as { payload?: unknown } | null | undefined;
       const archive = restoreBackupSchema.parse(request.body);

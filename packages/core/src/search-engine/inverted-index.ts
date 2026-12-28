@@ -518,6 +518,8 @@ export class InvertedSearchIndex<TMeta = Record<string, unknown>> {
     for (const qTerm of parsedQuery.terms) {
       const exactMatchedDocs = new Set<string>();
       const exactPostings = this.postings.get(qTerm);
+      // A word nobody typed must not win just because it is rarer than the one they did type.
+      const typedDf = exactPostings?.size ?? 0;
 
       if (exactPostings) {
         const df = exactPostings.size;
@@ -531,7 +533,7 @@ export class InvertedSearchIndex<TMeta = Record<string, unknown>> {
       if (qTerm.length >= 3) {
         for (const [vocabTerm, vocabPostings] of this.postings) {
           if (vocabTerm === qTerm || !vocabTerm.startsWith(qTerm)) continue;
-          const df = vocabPostings.size;
+          const df = Math.max(typedDf, vocabPostings.size);
           for (const [docId, fieldPositions] of vocabPostings) {
             if (exactMatchedDocs.has(docId)) continue;
             scoreTermAgainstDoc(docId, fieldPositions, df, 0.82, vocabTerm, 'prefix');
@@ -557,7 +559,7 @@ export class InvertedSearchIndex<TMeta = Record<string, unknown>> {
               if (dist <= maxDist) {
                 const candidatePostings = this.postings.get(candidate);
                 if (!candidatePostings) continue;
-                const df = candidatePostings.size;
+                const df = Math.max(typedDf, candidatePostings.size);
                 const fuzzyMultiplier = dist === 1 ? 0.65 : 0.45;
                 for (const [docId, fieldPositions] of candidatePostings) {
                   if (exactMatchedDocs.has(docId)) continue;

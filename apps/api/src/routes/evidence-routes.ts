@@ -91,11 +91,11 @@ export function registerEvidenceRoutes(
         if (storedBlob) {
           await evidenceService.discardStoredBlob(storedBlob.storageKey);
         }
-        throw new BadRequestError('Uploaded file exceeds maximum permitted upload size.');
+        throw new BadRequestError('This file is too large.');
       }
 
       if (!storedBlob) {
-        throw new BadRequestError('A file upload part is required.');
+        throw new BadRequestError('Choose a file first.');
       }
 
       const rawTags = fields.tags;

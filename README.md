@@ -1,37 +1,48 @@
-# OBSCURA — Digital Investigation & Intelligence Platform
+# Obscura
 
-OBSCURA is a production-grade digital investigation and intelligence workspace engineered with strict TypeScript, React 19, Fastify, Drizzle ORM, and PostgreSQL. Every core investigative engine — incremental cryptographic hashing, graph analytics & force layout, multi-timezone timeline reconstruction, BM25F positional search, deterministic contradiction detection, ACH competing hypothesis evaluation, and multi-page PDF 1.4 generation — is custom-engineered in framework-independent TypeScript inside `@obscura/core`.
+Obscura is a workspace for investigating something: a missing shipment, a money trail, a story. It keeps the evidence, the people, the events and the theories of a case together, shows where they disagree, and turns the case into a report.
 
-## Build Status: Phase 8 — Release Ready (All 8 Phases Complete & Verified)
+It runs on your own computer. Nothing is sent anywhere.
 
-### Core Capabilities
+## What you can do with it
 
-- **Modular Monorepo Architecture (`pnpm` Workspaces)**: Strict separation across `@obscura/shared` (domain models & Zod schemas), `@obscura/core` (8 framework-independent algorithmic engines), `@obscura/database` (21-table normalized PostgreSQL schema + idempotent SQL migrations), `@obscura/storage` (isolated UUID blob storage), `@obscura/ui` (custom dark forensic components — zero native `<select>`, zero native range sliders, zero browser HTML5 validation popups), `@obscura/workers` (typed Web Worker protocols), `@obscura/api` (Fastify REST backend), and `@obscura/web` (React 19 code-split SPA).
-- **Investigation Management**: Isolated workspaces with full lifecycle (create, inspect, edit, categorize, tag, progress, search, filter, sort, paginate, archive, reopen, duplicate, title-confirmed delete) and analyst notes tagged by explicit epistemic class (`verified_fact`, `source_reported`, `observation`, `assumption`, `inference`, `hypothesis`).
-- **Evidence Management Engine (`@obscura/core/evidence-engine` + `@obscura/storage`)**: Web Worker chunked FIPS 180-4 SHA-256 hashing (`114 MiB/s` pure TS, $O(1)$ memory), multipart upload with magic-byte MIME verification, filename path-traversal sanitization, immutable original-byte storage separated from derived text/metadata extracts (TXT, EML, CSV, JSON, JPEG/PNG EXIF, PDF text streams), duplicate-hash detection, live integrity verification, sandboxed downloads, and split-pane Evidence Inspector.
-- **Relationship Graph Engine & Entity Explorer (`@obscura/core/graph-engine`)**: Dual-indexed adjacency graph, BFS/DFS, unweighted shortest path, multi-hop rings, connected components, degree & Brandes betweenness centrality (with safety cap), directed cycle detection, immutable subgraph extraction, Web Worker force-directed layout, D3-zoom interactive canvas, layout persistence, and Entity Explorer.
-- **Timeline Reconstruction Engine (`@obscura/core/timeline-engine`)**: Explicit IANA DST timezone resolution (cached `Intl.DateTimeFormat`), `UNSPECIFIED` timezone `[-14h, +12h]` uncertainty expansion, `established` vs `estimated` vs `unanchored` ordering, greedy swimlane packing, sweep-line overlap & impossible-location conflict detection, missing-period gap detection, and Event Inspector.
-- **Investigation Search Engine (`@obscura/core/search-engine`)**: Positional field-weighted inverted index with BM25F relevance ranking across investigations, evidence + extracted text, entities, relationships, events, hypotheses, and notes; exact `"quoted phrases"`, `-excluded` terms, bounded Damerau-Levenshtein fuzzy typo recovery, safe highlight spans, prefix autocomplete `suggest()`, and persistent search history.
-- **Contradiction & Inconsistency Detection Engine (`@obscura/core/contradiction-engine`)**: 7 deterministic built-in rules + 4 safe declarative custom investigator rule templates (zero dynamic JS execution), fingerprint-preserving triage across re-runs, side-by-side differing-field breakdowns, false-positive guidance, and audited human review (`confirmed` / `dismissed_false_positive` / `unresolved`).
-- **Hypothesis Management & ACH Matrix (`@obscura/core/hypothesis-engine`)**: Structured hypotheses with assumptions, unresolved questions, epistemic warnings (never fabricating probabilities), append-only revision histories, relational evidence stance links (`supports` / `contradicts` / `contextual`), `409 Conflict` deletion protection on cited evidence, and Analysis of Competing Hypotheses (ACH) diagnosticity comparison matrix.
-- **Reports, Verified Backups & Fictional Demonstration Mode (`@obscura/core/report-engine`)**:
-  - 10-section traceable dossier builder with `[EV-###]` evidence citation codes, strict epistemic separation, custom zero-dependency multi-page A4 PDF 1.4 writer, and structured JSON export (`/reports`).
-  - Canonical sorted-key SHA-256 checksummed investigation backup archives with timing-safe tamper-rejecting transactional restore.
-  - Isolated fictional demonstration case (*Operation Glass Harbor — MV Albatross Cold-Chain Diversion*, `isDemo: true`: 22 evidence items, 14 entities, 18 relationships, 16 multi-timezone events, 3 competing hypotheses, 12 auto-detected discrepancies), one-click isolated reset, and interactive 8-step Guided Tour.
-- **Audit Trail, Persistent Undo/Redo & Accessibility**: Append-only operational ledger with automatic credential redaction, explicit provenance badges, virtualized scrolling (`VirtualList`), persistent command-stack Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`), skip-to-content navigation, modal focus trapping/restoration, and keyboard navigation.
+- **Evidence.** Add files or written records. Originals are kept exactly as they were added, and a checksum shows whether a file is still the same. The text in TXT, EML, CSV, JSON and PDF files can be searched.
+- **People and things.** Record people, organisations, places, vehicles, devices and accounts, with other names and details.
+- **Connections.** See who is linked to whom on a map, which evidence backs each link, the shortest path between two of them, and patterns such as loops.
+- **Timeline.** Put events from different sources and time zones in one order, drawn to scale. Gaps, uncertain dates and impossible overlaps are pointed out.
+- **Conflicts.** Compare all records for things that cannot both be true, such as one person in two places at once. You decide whether each is a real conflict, and why. You can add your own rules.
+- **Theories.** Write down the possible explanations and mark each piece of evidence as for or against them. The comparison shows which evidence tells the theories apart. Obscura never invents a probability.
+- **Search.** Search every case at once, including the text inside files. Misspelled names are found too.
+- **Report.** Print the case, download it as a PDF, or download it as data. Evidence keeps its number (`EV-001`) throughout.
+- **Backup.** Save a case to one file and restore it here or on another computer. Original files are not part of a backup.
+- **Undo, activity log, light and dark colours, phone and desktop layouts, full keyboard use.**
+
+A made-up example case with an eight-step tour is included. It can be started over at any time without touching other cases.
 
 ---
 
-## Performance Highlights (`pnpm bench`)
+## How it is built
 
-Measured directly against compiled production JavaScript (`Node v24.16.0`, see [docs/benchmarks.md](docs/benchmarks.md)):
+A pnpm workspace in strict TypeScript.
 
-- **Graph Engine (1,000 nodes / 3,500 edges)**: BFS `0.92 ms` · Shortest Path `0.29 ms` · Directed Cycles `0.87 ms` · Brandes Betweenness (300 nodes) `171.16 ms`.
-- **Search Engine (2,000 multi-field documents)**: Index Build `104.07 ms` (`19,218 docs/s`) · BM25F Query `6.25 ms` · Phrase Query `1.44 ms` · Fuzzy Query `3.88 ms` · Incremental Upsert `0.02 ms`.
-- **Timeline Engine (1,500 multi-timezone events)**: Full reconstruction + sweep-line anomaly detection `37.85 ms` (`39,630 events/s`, **8.1× faster** after formatter caching).
-- **Evidence Engine (`IncrementalSha256`)**: `10 MiB` chunked stream in `87.71 ms` (`114.0 MiB/s`, `0.73 MiB` heap delta).
-- **Report Engine + PDF 1.4 Writer**: 100-evidence / 60-entity / 80-event dossier rendered to 40-page PDF (`359.9 KiB`) in `44.81 ms`.
-- **Frontend Production Bundle**: Route-level `React.lazy` splitting + Vite `manualChunks` — initial shell entry `61.85 kB` (`18.54 kB` gzip), zero chunks above `500 kB`.
+| Part | What it is |
+| --- | --- |
+| `apps/web` | React 19 client, Tailwind 4, one bundle per page |
+| `apps/api` | Fastify 5 server |
+| `packages/core` | The engines: evidence, map, timeline, search, conflicts, theories, reports, activity. No framework, no runtime dependencies |
+| `packages/shared` | Types, validation and the words shown for every stored value |
+| `packages/ui` | The controls used throughout the client |
+| `packages/workers` | Web Workers for hashing and map layout |
+| `infrastructure/database` | Drizzle schema and migrations, for embedded or external PostgreSQL |
+| `infrastructure/storage` | Storage for original files |
+
+The look is a cyanotype, the blueprint process: Prussian blue on white paper. Colours, type and spacing are tokens in `apps/web/src/styles/index.css`. Fonts are bundled.
+
+---
+
+## Speed
+
+`pnpm bench` measures every engine. Searching 2,000 records takes a few milliseconds, and a 47-page report about 40. Details are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ---
 
@@ -39,7 +50,7 @@ Measured directly against compiled production JavaScript (`Node v24.16.0`, see [
 
 - **Node.js** `>= 22.0.0`
 - **pnpm** `>= 10.0.0`
-- **Optional**: Docker Desktop (for external PostgreSQL 16 via `docker-compose.yml`). Without Docker, OBSCURA runs persistent embedded PostgreSQL (`PGlite`) in `infrastructure/storage/pgdata` automatically.
+- **Optional**: Docker Desktop (for external PostgreSQL 16 via `docker-compose.yml`). Without Docker, Obscura runs persistent embedded PostgreSQL (`PGlite`) in `infrastructure/storage/pgdata` automatically.
 
 ## Installation & Local Development Setup
 
@@ -64,7 +75,7 @@ pnpm build
 pnpm dev
 ```
 
-Open `http://127.0.0.1:5173`, register a local investigator account, and either create an investigation or click **Launch Guided Demo Tour** from the Command Center.
+Open `http://127.0.0.1:5173`, create an account, and either start a case or choose **Look around an example**.
 
 ## Production Deployment Notes
 

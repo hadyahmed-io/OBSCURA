@@ -1,24 +1,24 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cn } from '../lib/cn.js';
+import { CheckIcon } from './icons.js';
 
 export interface CopyableHashProps {
   hash: string;
   truncate?: number;
   label?: string;
-  showLabel?: boolean;
-  verified?: boolean;
   className?: string;
 }
 
+/** A file's fingerprint. Selecting it copies the whole value, even when shortened. */
 export function CopyableHash({
   hash,
   truncate,
-  label = 'SHA-256',
-  showLabel = true,
-  verified,
+  label = 'SHA-256 fingerprint',
   className,
 }: CopyableHashProps) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const display =
     truncate && hash.length > truncate * 2 + 2
@@ -29,41 +29,37 @@ export function CopyableHash({
     e.stopPropagation();
     try {
       await navigator.clipboard.writeText(hash);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      setState('copied');
     } catch {
-      // Clipboard unavailable in restricted contexts
+      setState('failed');
     }
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState('idle'), 1800);
   };
 
   return (
     <button
       type="button"
       onClick={(e) => void handleCopy(e)}
-      title={`Click to copy full ${label} digest: ${hash}`}
-      aria-label={copied ? `${label} copied` : `Copy ${label} hash`}
+      title={`Copy ${label}: ${hash}`}
+      aria-label={`Copy ${label}`}
       className={cn(
-        'group inline-flex items-center gap-1.5 rounded-[5px] border border-[#252A36] bg-[#090B10] px-2 py-1 font-mono text-[11px] text-[#B8C0CE] hover:border-[#394154] hover:text-[#E8EAF0] transition-colors cursor-pointer max-w-full',
+        'inline-flex min-h-7 max-w-full items-center gap-2 rounded-md border border-line bg-ground px-2 py-1 text-left font-mono text-2xs text-soft transition-colors hover:border-edge hover:text-ink',
         className,
       )}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          'h-1.5 w-1.5 rounded-full shrink-0',
-          verified === true
-            ? 'bg-[#35B99A]'
-            : verified === false
-              ? 'bg-[#C6283D]'
-              : 'bg-[#658DDB]',
+      <span className={truncate ? 'truncate' : 'break-all'}>{display}</span>
+      <span role="status" className="shrink-0 font-sans font-medium text-accent">
+        {state === 'copied' ? (
+          <span className="inline-flex items-center gap-1">
+            <CheckIcon className="h-3 w-3" />
+            Copied
+          </span>
+        ) : state === 'failed' ? (
+          'Could not copy'
+        ) : (
+          <span aria-hidden="true">Copy</span>
         )}
-      />
-      {showLabel && (
-        <span className="text-[10px] text-[#7D8596] shrink-0">{label}:</span>
-      )}
-      <span className="truncate select-all">{display}</span>
-      <span className="shrink-0 text-[10px] font-sans font-medium text-[#7D8596] group-hover:text-[#94B5F0]">
-        {copied ? 'Copied' : 'Copy'}
       </span>
     </button>
   );

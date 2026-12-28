@@ -19,13 +19,13 @@ export function createAuthHooks(authService: AuthService, cookieName: string) {
 
   async function requireAuth(request: FastifyRequest, _reply: FastifyReply): Promise<void> {
     if (!request.authSession) {
-      throw new UnauthorizedError('Authentication required. Sign in to access OBSCURA.');
+      throw new UnauthorizedError('Sign in to continue.');
     }
     if (MUTATING_METHODS.has(request.method)) {
       const csrfHeader = request.headers['x-csrf-token'];
       const headerValue = Array.isArray(csrfHeader) ? csrfHeader[0] : csrfHeader;
       if (!headerValue || !timingSafeStringEqual(headerValue, request.authSession.csrfToken)) {
-        throw new ForbiddenError('Invalid or missing CSRF token.');
+        throw new ForbiddenError('Your sign-in needs refreshing. Reload the page and try again.');
       }
     }
   }

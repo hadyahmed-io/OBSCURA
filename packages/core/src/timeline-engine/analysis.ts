@@ -168,8 +168,8 @@ export function reconstructTimeline<T extends TimelineEventInput>(
         id: `anom-${anomalySeq}`,
         kind: 'end_before_start',
         severity: 'high',
-        summary: `End timestamp precedes start timestamp on "${event.title}"`,
-        explanation: `Event "${event.title}" has an end timestamp (${event.endTimestamp}) earlier than its start timestamp (${event.startTimestamp}).`,
+        summary: `"${event.title}" ends before it starts`,
+        explanation: `It starts at ${event.startTimestamp} and ends at ${event.endTimestamp}. One of the two must be wrong.`,
         eventIds: [event.id],
         sharedEntityIds: [],
       });
@@ -186,8 +186,9 @@ export function reconstructTimeline<T extends TimelineEventInput>(
         id: `anom-${anomalySeq}`,
         kind: 'timezone_ambiguity',
         severity: 'medium',
-        summary: `Timezone unspecified for timed event "${event.title}"`,
-        explanation: `Event "${event.title}" includes a clock time without an established timezone. OBSCURA widened its uncertainty interval across UTC-12..UTC+14 instead of assuming UTC.`,
+        summary: `The time zone of "${event.title}" is not known`,
+        explanation:
+          'The source gives a clock time but not where it was read. It may have happened up to 14 hours earlier or 12 hours later than shown.',
         eventIds: [event.id],
         sharedEntityIds: [],
       });
@@ -252,8 +253,8 @@ export function reconstructTimeline<T extends TimelineEventInput>(
             id: `anom-${anomalySeq}`,
             kind: 'impossible_location_overlap',
             severity: 'high',
-            summary: `Concurrent distinct locations for ${names}`,
-            explanation: `Entity (${names}) is linked to overlapping events "${prev.event.title}" (${prev.event.location}) and "${cur.event.title}" (${cur.event.location}). Review source timestamps or entity attribution.`,
+            summary: `${names} in two places at once`,
+            explanation: `"${prev.event.title}" (${prev.event.location}) and "${cur.event.title}" (${cur.event.location}) happened at the same time, and ${names} is linked to both. Check the times and the links.`,
             eventIds: [prev.event.id, cur.event.id],
             sharedEntityIds: sharedEntities,
           });
@@ -277,8 +278,8 @@ export function reconstructTimeline<T extends TimelineEventInput>(
         id: `anom-${anomalySeq}`,
         kind: 'constraint_violation',
         severity: 'high',
-        summary: `Chronological constraint violated between "${beforeItem.event.title}" and "${afterItem.event.title}"`,
-        explanation: `Constraint asserts "${beforeItem.event.title}" occurred before "${afterItem.event.title}", but its earliest bound starts after the target event's latest bound.`,
+        summary: `"${beforeItem.event.title}" and "${afterItem.event.title}" are in the wrong order`,
+        explanation: `A connection says "${beforeItem.event.title}" happened first, but by the recorded times it came later.`,
         eventIds: [beforeItem.event.id, afterItem.event.id],
         sharedEntityIds: [],
       });
@@ -288,10 +289,16 @@ export function reconstructTimeline<T extends TimelineEventInput>(
   // 5. Gap detection & temporal proximity detection over consecutive anchored events
   const gaps: TimelineGap[] = [];
   const consecutiveDeltas: number[] = [];
+  // The event that has lasted longest so far. A long voyage covers the quiet days between two calls.
+  let latest = anchoredRaw[0];
+  const lastToEndBefore = anchoredRaw.map((item, i) => {
+    const before = i === 0 ? item : latest!;
+    if (item.bounds.anchorEndMs! > latest!.bounds.anchorEndMs!) latest = item;
+    return before;
+  });
   for (let i = 1; i < anchoredRaw.length; i += 1) {
-    const prev = anchoredRaw[i - 1]!;
-    const cur = anchoredRaw[i]!;
-    const delta = cur.bounds.anchorStartMs! - prev.bounds.anchorEndMs!;
+    const delta =
+      anchoredRaw[i]!.bounds.anchorStartMs! - lastToEndBefore[i]!.bounds.anchorEndMs!;
     if (delta > 0) consecutiveDeltas.push(delta);
   }
 
@@ -310,14 +317,16 @@ export function reconstructTimeline<T extends TimelineEventInput>(
     const prev = anchoredRaw[i - 1]!;
     const cur = anchoredRaw[i]!;
     const delta = cur.bounds.anchorStartMs! - prev.bounds.anchorEndMs!;
+    const last = lastToEndBefore[i]!;
+    const quiet = cur.bounds.anchorStartMs! - last.bounds.anchorEndMs!;
 
-    if (delta >= effectiveGapThresholdMs) {
+    if (quiet >= effectiveGapThresholdMs) {
       gaps.push({
         id: `gap-${gaps.length + 1}`,
-        startMs: prev.bounds.anchorEndMs!,
+        startMs: last.bounds.anchorEndMs!,
         endMs: cur.bounds.anchorStartMs!,
-        durationMs: delta,
-        beforeEventId: prev.event.id,
+        durationMs: quiet,
+        beforeEventId: last.event.id,
         afterEventId: cur.event.id,
       });
     } else if (delta > 0 && delta <= proximityWindowMs) {
@@ -403,7 +412,7 @@ export function reconstructTimeline<T extends TimelineEventInput>(
       groupBy === 'category'
         ? key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
         : groupBy === 'none'
-          ? 'Chronological Sequence'
+          ? 'All events in order'
           : key,
     items,
   }));

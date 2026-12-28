@@ -48,6 +48,20 @@ function normalizeAttrComparable(val: string): string {
   return normalizeText(val).replace(/\s+/g, ' ').trim();
 }
 
+/** The time as the source gave it, for showing two records side by side. */
+export function whenOf(
+  event: ContradictionAnalysisInput['events'][number],
+  timestamp = event.startTimestamp,
+): string {
+  const ms = timestamp ? Date.parse(timestamp) : NaN;
+  return Number.isNaN(ms)
+    ? (event.rawDateText ?? 'No date')
+    : formatTemporalDisplay(ms, event.timezone, event.timestampPrecision);
+}
+
+/** Reads as part of a sentence: "WORKED_FOR" becomes "worked for". */
+const phrase = (relationshipType: string) => relationshipType.toLowerCase().replace(/_/g, ' ');
+
 function namesAndAliasesNormalized(name: string, aliases: readonly string[]): string[] {
   const out = new Set<string>();
   const n = normalizeText(name).replace(/\s+/g, ' ').trim();
@@ -63,17 +77,17 @@ function namesAndAliasesNormalized(name: string, aliases: readonly string[]): st
 
 const impossibleLocationOverlapRule: ContradictionRuleDefinition = {
   id: 'rule.temporal.impossible_location',
-  name: 'Impossible Concurrent Location Overlap',
+  name: 'Two places at once',
   category: 'temporal_consistency',
   description:
-    'Flags when the same entity is linked to two temporally overlapping events assigned to distinct physical locations.',
+    'The same person or thing is linked to two events that happened at the same time in different places.',
   inputRequirements: [
-    'At least two anchored timeline events with non-empty locations',
-    'At least one shared associated entity linked to both events',
+    'Two events with a date and a place',
+    'The same person or thing linked to both',
   ],
   defaultSeverity: 'high',
   falsePositiveConsiderations:
-    'Could arise from virtual/remote attendance recorded with a venue address, different naming conventions for the same site (e.g., "Berth 4" vs "Terminal 4"), or approximate timezone windows.',
+    'They may have taken part by phone or video, the same place may have two names ("Berth 4" and "Terminal 4"), or one of the times may only be approximate.',
   evaluate(input) {
     const entityNames: Record<string, string> = {};
     const entityMap = new Map(input.entities.map((e) => [e.id, e]));
@@ -109,16 +123,16 @@ const impossibleLocationOverlapRule: ContradictionRuleDefinition = {
         {
           field: 'location',
           recordALabel: evA.title,
-          valueA: evA.location ?? 'Unspecified',
+          valueA: evA.location ?? 'Not given',
           recordBLabel: evB.title,
-          valueB: evB.location ?? 'Unspecified',
+          valueB: evB.location ?? 'Not given',
         },
         {
-          field: 'time_window',
+          field: 'time',
           recordALabel: evA.title,
-          valueA: `${evA.startTimestamp ?? evA.rawDateText ?? 'N/A'} (${evA.timezone})`,
+          valueA: whenOf(evA),
           recordBLabel: evB.title,
-          valueB: `${evB.startTimestamp ?? evB.rawDateText ?? 'N/A'} (${evB.timezone})`,
+          valueB: whenOf(evB),
         },
       ];
 
@@ -152,17 +166,17 @@ const impossibleLocationOverlapRule: ContradictionRuleDefinition = {
 
 const chronologyConstraintRule: ContradictionRuleDefinition = {
   id: 'rule.temporal.chronology_constraint',
-  name: 'Chronological Bounds & Ordering Conflict',
+  name: 'Times in the wrong order',
   category: 'temporal_consistency',
   description:
-    'Detects events whose end timestamp precedes their start timestamp, as well as explicit OCCURRED_BEFORE constraints contradicted by anchored event dates.',
+    'An event ends before it starts, or a connection says one thing happened before another but the dates say the opposite.',
   inputRequirements: [
-    'Timeline events with start/end timestamps',
-    'Optional OCCURRED_BEFORE entity/event relationships',
+    'Events with a start and an end',
+    'Connections of the kind "happened before", if there are any',
   ],
   defaultSeverity: 'high',
   falsePositiveConsiderations:
-    'Data entry transposition (MM/DD vs DD/MM), daylight saving time transitions, or coarse precision intervals can trigger apparent ordering reversals.',
+    'Day and month may have been swapped when typing, the clocks may have changed, or the times may only be approximate.',
   evaluate(input) {
     const eventMap = new Map(input.events.map((e) => [e.id, e]));
     const constraints: TemporalConstraint[] = [];
@@ -172,7 +186,7 @@ const chronologyConstraintRule: ContradictionRuleDefinition = {
         constraints.push({
           beforeEventId: rel.sourceEntityId,
           afterEventId: rel.targetEntityId,
-          sourceLabel: rel.description || 'Explicit OCCURRED_BEFORE relationship',
+          sourceLabel: rel.description || 'A connection says it happened before',
         });
       }
     }
@@ -191,19 +205,19 @@ const chronologyConstraintRule: ContradictionRuleDefinition = {
       if (anom.kind === 'end_before_start' && involvedEvents[0]) {
         const ev = involvedEvents[0];
         differingFields.push({
-          field: 'start_vs_end_timestamp',
+          field: 'start_and_end',
           recordALabel: `${ev.title} (start)`,
-          valueA: ev.startTimestamp ?? 'N/A',
+          valueA: whenOf(ev),
           recordBLabel: `${ev.title} (end)`,
-          valueB: ev.endTimestamp ?? 'N/A',
+          valueB: whenOf(ev, ev.endTimestamp),
         });
       } else if (involvedEvents[0] && involvedEvents[1]) {
         differingFields.push({
-          field: 'chronological_order',
+          field: 'time',
           recordALabel: involvedEvents[0].title,
-          valueA: involvedEvents[0].startTimestamp ?? involvedEvents[0].rawDateText ?? 'N/A',
+          valueA: whenOf(involvedEvents[0]),
           recordBLabel: involvedEvents[1].title,
-          valueB: involvedEvents[1].startTimestamp ?? involvedEvents[1].rawDateText ?? 'N/A',
+          valueB: whenOf(involvedEvents[1]),
         });
       }
 
@@ -235,17 +249,17 @@ const chronologyConstraintRule: ContradictionRuleDefinition = {
 
 const eventDateConflictRule: ContradictionRuleDefinition = {
   id: 'rule.date.event_conflict',
-  name: 'Conflicting Event Date References',
+  name: 'Two dates for the same event',
   category: 'date_conflict',
   description:
-    'Identifies pairs of timeline records that appear to describe the same occurrence (high title/entity/location overlap) yet assign conflicting dates or timestamps.',
+    'Two events look like the same one, with a similar name, place or people, but have different dates.',
   inputRequirements: [
-    'At least two timeline events with timestamps or raw date references',
-    'Shared entities, location, or high title similarity',
+    'Two events with a date, or a date in words',
+    'People, a place or a name in common',
   ],
   defaultSeverity: 'medium',
   falsePositiveConsiderations:
-    'Recurring events with similar names (e.g., weekly meetings or repeated vessel port calls) can resemble duplicate reports of a single incident. Verify whether records describe separate occurrences.',
+    'Things that happen again and again, such as weekly meetings or port calls, often have the same name.',
   evaluate(input) {
     const findings: DetectedInconsistencyCandidate[] = [];
     const recon = reconstructTimeline(input.events);
@@ -312,14 +326,14 @@ const eventDateConflictRule: ContradictionRuleDefinition = {
               diffHours >= 48 ? `${(diffHours / 24).toFixed(1)} days` : `${diffHours} hours`;
             valA = formattedAnchorCache.get(a.id) ?? valA;
             valB = formattedAnchorCache.get(b.id) ?? valB;
-            dateConflictReason = `Reported timestamps differ by ${diffLabel} with non-overlapping uncertainty windows.`;
+            dateConflictReason = `The times are ${diffLabel} apart, more than their uncertainty allows.`;
           }
         } else if (
           a.rawDateText &&
           b.rawDateText &&
           normalizeAttrComparable(a.rawDateText) !== normalizeAttrComparable(b.rawDateText)
         ) {
-          dateConflictReason = `Unanchored raw date descriptions conflict ("${a.rawDateText}" vs "${b.rawDateText}").`;
+          dateConflictReason = `One source says "${a.rawDateText}", the other "${b.rawDateText}".`;
         }
 
         if (!dateConflictReason) continue;
@@ -335,10 +349,8 @@ const eventDateConflictRule: ContradictionRuleDefinition = {
           ruleName: this.name,
           ruleCategory: this.category,
           severity: differentEvidence ? 'high' : 'medium',
-          summary: `Possible date conflict between "${a.title}" and "${b.title}"`,
-          explanation: `Both ${a.category} events exhibit high contextual similarity (title similarity ${(jw * 100).toFixed(0)}%${
-            sameLocation ? `, same location "${a.location}"` : ''
-          }${sharedEntities.length > 0 ? `, ${sharedEntities.length} shared entity reference(s)` : ''}). ${dateConflictReason} Confirm whether these describe separate occurrences or conflicting source dates.`,
+          summary: `"${a.title}" and "${b.title}" may be one event with two dates`,
+          explanation: `Their names are ${(jw * 100).toFixed(0)}% alike${sameLocation ? ` and both are at "${a.location}"` : ''}. ${dateConflictReason}`,
           falsePositiveConsiderations: this.falsePositiveConsiderations,
           affectedRecords: [
             { recordType: 'event', recordId: a.id, label: a.title, sublabel: valA },
@@ -366,17 +378,17 @@ const eventDateConflictRule: ContradictionRuleDefinition = {
 
 const entityAttributeConflictRule: ContradictionRuleDefinition = {
   id: 'rule.entity.attribute_conflict',
-  name: 'Conflicting Entity Attributes',
+  name: 'Details that do not match',
   category: 'attribute_conflict',
   description:
-    'Detects incompatible attribute values (e.g., passport, DOB, IMO, registration, nationality, email, role) across entities sharing the same name or alias.',
+    'Two records with the same name or other name have different details, such as a passport number, birth date or registration.',
   inputRequirements: [
-    'At least two entities of the same type with overlapping names or aliases',
-    'Structured key/value attributes populated on both entities',
+    'Two records of the same kind that share a name',
+    'The same detail filled in on both',
   ],
   defaultSeverity: 'high',
   falsePositiveConsiderations:
-    'Two distinct people or companies can share a common name (homonyms), or an entity may legitimately change an attribute over time (e.g., vessel flag state, corporate role, phone number).',
+    'Different people and companies can have the same name, and details such as a role, flag or phone number change over time.',
   evaluate(input) {
     const findings: DetectedInconsistencyCandidate[] = [];
 
@@ -426,7 +438,7 @@ const entityAttributeConflictRule: ContradictionRuleDefinition = {
 
         if (differing.length === 0) continue;
 
-        const fieldNames = differing.map((d) => d.field).join(', ');
+        const fieldNames = differing.map((d) => d.field.replace(/_/g, ' ')).join(', ');
         findings.push({
           fingerprint: buildInconsistencyFingerprint(
             this.id,
@@ -437,12 +449,12 @@ const entityAttributeConflictRule: ContradictionRuleDefinition = {
           ruleName: this.name,
           ruleCategory: this.category,
           severity: this.defaultSeverity,
-          summary: `Conflicting attribute value(s) (${fieldNames}) for "${a.name}" / "${b.name}"`,
-          explanation: `Two ${a.entityType} records ${
+          summary: `"${a.name}" and "${b.name}" do not agree on: ${fieldNames}`,
+          explanation: `The two records ${
             sharedAlias
-              ? `share the identifier "${sharedAlias}"`
-              : `have highly similar names (${(nameSim * 100).toFixed(0)}% similarity)`
-          } yet assign incompatible values to ${differing.length} attribute(s): ${fieldNames}. Review primary sources to verify whether these refer to the same real-world entity or distinct subjects.`,
+              ? `share the name "${sharedAlias}"`
+              : `have almost the same name (${(nameSim * 100).toFixed(0)}% alike)`
+          } but different details. Check the sources: are they one and the same, or two?`,
           falsePositiveConsiderations: this.falsePositiveConsiderations,
           affectedRecords: [
             { recordType: 'entity', recordId: a.id, label: a.name, sublabel: a.entityType },
@@ -462,14 +474,14 @@ const entityAttributeConflictRule: ContradictionRuleDefinition = {
 
 const entityIdentitySimilarityRule: ContradictionRuleDefinition = {
   id: 'rule.entity.identity_similarity',
-  name: 'Potential Duplicate or Conflicting Identity',
+  name: 'Perhaps the same one twice',
   category: 'similarity_match',
   description:
-    'Uses Jaro-Winkler similarity, bounded Damerau-Levenshtein distance, and alias intersection to identify separate entity records that may represent the same underlying identity.',
-  inputRequirements: ['At least two entities of the same entity type within the investigation'],
+    'Two records of the same kind have the same or almost the same name.',
+  inputRequirements: ['Two records of the same kind'],
   defaultSeverity: 'medium',
   falsePositiveConsiderations:
-    'Family members with shared surnames, corporate subsidiaries with similar legal names (e.g., "Meridian Holdings Ltd" vs "Meridian Holdings AG"), or numbered sites ("Berth 4" vs "Berth 5") can exhibit high string similarity.',
+    'Relatives share surnames, and related companies often have similar names, such as "Meridian Holdings Ltd" and "Meridian Holdings AG".',
   evaluate(input) {
     const findings: DetectedInconsistencyCandidate[] = [];
 
@@ -504,10 +516,10 @@ const entityIdentitySimilarityRule: ContradictionRuleDefinition = {
         if (!isCandidate) continue;
 
         const matchReason = sharedName
-          ? `Both records share the normalized name or alias "${sharedName}".`
+          ? `Both records go by "${sharedName}".`
           : editDist <= 2
-            ? `Normalized names differ by only ${editDist} edit(s) (Jaro-Winkler ${(jw * 100).toFixed(0)}%).`
-            : `Entity names have ${(jw * 100).toFixed(0)}% Jaro-Winkler similarity.`;
+            ? `The names differ by only ${editDist === 1 ? 'one letter' : `${editDist} letters`}.`
+            : `The names are ${(jw * 100).toFixed(0)}% alike.`;
 
         findings.push({
           fingerprint: buildInconsistencyFingerprint(this.id, [a.id, b.id]),
@@ -515,8 +527,8 @@ const entityIdentitySimilarityRule: ContradictionRuleDefinition = {
           ruleName: this.name,
           ruleCategory: this.category,
           severity: sharedName ? 'medium' : 'low',
-          summary: `Potential duplicate or split identity: "${a.name}" and "${b.name}"`,
-          explanation: `${matchReason} Separate entity records for the same subject can fragment graph centrality and mask temporal conflicts. Confirm whether these are distinct ${a.entityType} records or duplicates to consolidate.`,
+          summary: `"${a.name}" and "${b.name}" may be the same`,
+          explanation: `${matchReason} If they are the same, keeping two records splits their connections and can hide other conflicts.`,
           falsePositiveConsiderations: this.falsePositiveConsiderations,
           affectedRecords: [
             { recordType: 'entity', recordId: a.id, label: a.name, sublabel: a.entityType },
@@ -525,9 +537,9 @@ const entityIdentitySimilarityRule: ContradictionRuleDefinition = {
           differingFields: [
             {
               field: 'name',
-              recordALabel: `Entity (${a.id.slice(0, 8)})`,
+              recordALabel: 'First record',
               valueA: a.name,
-              recordBLabel: `Entity (${b.id.slice(0, 8)})`,
+              recordBLabel: 'Second record',
               valueB: b.name,
             },
             ...(a.aliases.length > 0 || b.aliases.length > 0
@@ -555,14 +567,14 @@ const entityIdentitySimilarityRule: ContradictionRuleDefinition = {
 
 const duplicateEvidenceHashRule: ContradictionRuleDefinition = {
   id: 'rule.evidence.duplicate_hash',
-  name: 'Duplicate Evidence SHA-256 Digest',
+  name: 'The same file added twice',
   category: 'duplicate_record',
   description:
-    'Flags multiple evidence items within an investigation that share an identical SHA-256 content hash, highlighting any differing claimed sources, filenames, or categories.',
-  inputRequirements: ['At least two file-backed evidence items with calculated SHA-256 hashes'],
+    'Two items of evidence are the same file, byte for byte. Any difference in their source, file name or kind is shown.',
+  inputRequirements: ['Two items of evidence with a file'],
   defaultSeverity: 'low',
   falsePositiveConsiderations:
-    'The same document may legitimately be collected from multiple custodians or attachments. A matching SHA-256 digest establishes byte-for-byte identical contents, not origin or authenticity.',
+    'The same document often arrives from two people. A match shows that the files are identical, not that they are genuine.',
   evaluate(input) {
     const byHash = new Map<string, Array<(typeof input.evidence)[number]>>();
     for (const item of input.evidence) {
@@ -596,9 +608,9 @@ const duplicateEvidenceHashRule: ContradictionRuleDefinition = {
         differingFields.push({
           field: 'source',
           recordALabel: first.title,
-          valueA: first.source || 'Unspecified',
+          valueA: first.source || 'Not given',
           recordBLabel: second.title,
-          valueB: second.source || 'Unspecified',
+          valueB: second.source || 'Not given',
         });
       }
       if (distinctFilenames.size > 1) {
@@ -632,12 +644,12 @@ const duplicateEvidenceHashRule: ContradictionRuleDefinition = {
         ruleName: this.name,
         ruleCategory: this.category,
         severity: hasMetadataMismatch ? 'medium' : 'low',
-        summary: `${sortedGroup.length} evidence records share identical SHA-256 digest (${hash.slice(0, 12)}…)`,
-        explanation: `Evidence items ${sortedGroup.map((g) => `"${g.title}"`).join(', ')} contain byte-identical file payloads (SHA-256 ${hash}).${
+        summary: `${sortedGroup.map((g) => `"${g.title}"`).join(' and ')} are the same file`,
+        explanation: `Their files are identical, byte for byte.${
           hasMetadataMismatch
-            ? ' Notably, their recorded provenance metadata (source, filename, or category) differs across imports.'
-            : ' Review whether duplicate imports are intentional multi-custodian copies or redundant records.'
-        } Note: identical digests prove identical bytes, not independent authenticity.`,
+            ? ' But the records do not agree on where the file came from, what it was called or what kind it is.'
+            : ' Decide whether both copies are needed.'
+        } They count as one source, not as two that back each other up.`,
         falsePositiveConsiderations: this.falsePositiveConsiderations,
         affectedRecords: sortedGroup.map((g) => ({
           recordType: 'evidence',
@@ -654,7 +666,7 @@ const duplicateEvidenceHashRule: ContradictionRuleDefinition = {
                   recordALabel: first.title,
                   valueA: hash.slice(0, 20) + '…',
                   recordBLabel: second.title,
-                  valueB: hash.slice(0, 20) + '… (identical)',
+                  valueB: hash.slice(0, 20) + '… (the same)',
                 },
               ],
         supportingEvidenceIds: sortedGroup.map((g) => g.id),
@@ -669,14 +681,14 @@ const duplicateEvidenceHashRule: ContradictionRuleDefinition = {
 
 const relationshipSemanticConflictRule: ContradictionRuleDefinition = {
   id: 'rule.relationship.semantic_conflict',
-  name: 'Contradictory Relationship Assertions',
+  name: 'Connections that contradict each other',
   category: 'relationship_conflict',
   description:
-    'Flags opposing relationship claims between the same pair of entities (e.g., simultaneous SUPPORTS and CONTRADICTS edges, reversed OCCURRED_BEFORE loops, or conflicting assessment statuses on parallel edges).',
-  inputRequirements: ['At least two relationships linking the same pair of entities'],
+    'Two connections between the same pair say opposite things: one supports and one contradicts, each happened before the other, or one is confirmed and the other disputed.',
+  inputRequirements: ['Two connections between the same pair'],
   defaultSeverity: 'medium',
   falsePositiveConsiderations:
-    'Two sources may legitimately offer conflicting assessments of the same relationship, or one aspect of a claim may support while another contradicts. Preserve source attribution when resolving.',
+    'Two sources may honestly disagree, or one part of a claim may support while another contradicts. Keep note of who said what.',
   evaluate(input) {
     const entityMap = new Map(input.entities.map((e) => [e.id, e]));
     const byPair = new Map<string, Array<(typeof input.relationships)[number]>>();
@@ -726,16 +738,16 @@ const relationshipSemanticConflictRule: ContradictionRuleDefinition = {
               : 'assessment_status_conflict';
 
           const summary = isSupportVsContradict
-            ? `Opposing SUPPORTS / CONTRADICTS edges between "${nameS}" and "${nameT}"`
+            ? `"${nameS}" both supports and contradicts "${nameT}"`
             : isReversedTemporal
-              ? `Mutually contradictory OCCURRED_BEFORE edges between "${nameS}" and "${nameT}"`
-              : `Conflicting assessment status on ${a.relationshipType} between "${nameS}" and "${nameT}"`;
+              ? `"${nameS}" and "${nameT}" each happened before the other`
+              : `The connection between "${nameS}" and "${nameT}" is both confirmed and disputed`;
 
           const explanation = isSupportVsContradict
-            ? `The relationship graph records both a SUPPORTS and a CONTRADICTS link connecting "${nameS}" and "${nameT}". Review the supporting evidence cited on each edge to clarify which source claims conflict.`
+            ? 'There is one connection of each kind between them. Compare the evidence behind the two.'
             : isReversedTemporal
-              ? `One edge asserts "${nameS}" OCCURRED_BEFORE "${nameT}" while another asserts the reverse ordering. Two distinct records cannot both precede each other.`
-              : `Two parallel ${a.relationshipType} edges between "${nameS}" and "${nameT}" carry incompatible assessment statuses ("${a.assessmentStatus}" vs "${b.assessmentStatus}").`;
+              ? 'Two connections put them in opposite order. Only one can be right.'
+              : 'Two connections of the same kind between them were judged differently.';
 
           findings.push({
             fingerprint: buildInconsistencyFingerprint(this.id, [a.id, b.id], conflictKind),
@@ -750,25 +762,25 @@ const relationshipSemanticConflictRule: ContradictionRuleDefinition = {
               {
                 recordType: 'relationship',
                 recordId: a.id,
-                label: `${nameS} —[${a.relationshipType}]→ ${nameT}`,
+                label: `${nameS} ${phrase(a.relationshipType)} ${nameT}`,
                 sublabel: a.assessmentStatus,
               },
               {
                 recordType: 'relationship',
                 recordId: b.id,
-                label: `${entityMap.get(b.sourceEntityId)?.name ?? b.sourceEntityId.slice(0, 8)} —[${b.relationshipType}]→ ${entityMap.get(b.targetEntityId)?.name ?? b.targetEntityId.slice(0, 8)}`,
+                label: `${entityMap.get(b.sourceEntityId)?.name ?? b.sourceEntityId.slice(0, 8)} ${phrase(b.relationshipType)} ${entityMap.get(b.targetEntityId)?.name ?? b.targetEntityId.slice(0, 8)}`,
                 sublabel: b.assessmentStatus,
               },
             ],
             differingFields: [
               {
-                field: isStatusConflict ? 'assessment_status' : 'relationship_assertion',
-                recordALabel: `Edge ${a.id.slice(0, 8)}`,
-                valueA: isStatusConflict ? a.assessmentStatus : `${a.relationshipType} (${nameS} → ${nameT})`,
-                recordBLabel: `Edge ${b.id.slice(0, 8)}`,
+                field: isStatusConflict ? 'judged_as' : 'connection',
+                recordALabel: 'First connection',
+                valueA: isStatusConflict ? a.assessmentStatus : `${nameS} ${phrase(a.relationshipType)} ${nameT}`,
+                recordBLabel: 'Second connection',
                 valueB: isStatusConflict
                   ? b.assessmentStatus
-                  : `${b.relationshipType} (${entityMap.get(b.sourceEntityId)?.name ?? ''} → ${entityMap.get(b.targetEntityId)?.name ?? ''})`,
+                  : `${entityMap.get(b.sourceEntityId)?.name ?? ''} ${phrase(b.relationshipType)} ${entityMap.get(b.targetEntityId)?.name ?? ''}`,
               },
             ],
             supportingEvidenceIds: dedupeIds([a.supportingEvidenceIds, b.supportingEvidenceIds]),

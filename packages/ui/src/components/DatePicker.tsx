@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { cn } from '../lib/cn.js';
+import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js';
 import { PopoverSurface } from './Menu.js';
 
 export interface DatePickerProps {
@@ -41,9 +42,7 @@ function formatYmd(y: number, m: number, d: number): string {
   return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-/**
- * Obsidian Noir YYYY-MM-DD date input paired with a portal-rendered calendar popover.
- */
+/** A date that can be typed (YYYY-MM-DD) or picked from a calendar. */
 export function DatePicker({
   id,
   value,
@@ -98,38 +97,30 @@ export function DatePicker({
     return formatYmd(now.getFullYear(), now.getMonth(), now.getDate());
   }, []);
 
+  const arrow =
+    'flex h-8 w-8 items-center justify-center rounded-md text-soft transition-colors hover:bg-raised hover:text-ink';
+
   return (
     <div ref={anchorRef} className={cn('relative flex items-center', className)}>
       <input
         id={id}
         type="text"
+        inputMode="numeric"
         value={value}
         aria-label={ariaLabel}
+        aria-describedby={id ? `${id}-message` : undefined}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={cn(
-          'h-9 w-full rounded-[7px] border bg-[#0C0F16] pl-2.5 pr-8 font-mono text-xs text-[#E8EAF0] placeholder:text-[#666E80] transition-all duration-150 focus:outline-none focus:ring-2',
-          open
-            ? 'border-[#658DDB] ring-2 ring-[#658DDB]/25'
-            : 'border-[#252A36] hover:border-[#3A4356] focus:border-[#658DDB] focus:ring-[#658DDB]/25',
-        )}
+        className="h-10 w-full rounded-md border border-edge bg-surface pr-10 pl-3 text-sm tabular-nums text-ink transition-colors hover:border-accent focus-visible:outline-offset-0"
       />
       <button
         type="button"
         onClick={handleOpenToggle}
         aria-label={`Open calendar for ${ariaLabel ?? placeholder}`}
         aria-expanded={open}
-        className={cn(
-          'absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors cursor-pointer',
-          open
-            ? 'bg-[#1F2C43] text-[#8FB3F4]'
-            : 'text-[#7E8799] hover:bg-[#1B2231] hover:text-[#E8EAF0]',
-        )}
+        className="absolute right-1 flex h-8 w-8 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-ink"
       >
-        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
-          <rect x="2.25" y="3.25" width="11.5" height="10.5" rx="1.8" stroke="currentColor" strokeWidth="1.35" />
-          <path d="M5.25 1.75V4M10.75 1.75V4M2.5 6.5H13.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-        </svg>
+        <CalendarIcon className="h-4 w-4" />
       </button>
 
       <PopoverSurface
@@ -137,61 +128,49 @@ export function DatePicker({
         anchorEl={anchorRef.current}
         onClose={() => setOpen(false)}
         align="left"
-        widthClass="w-[264px]"
-        minWidth={264}
+        widthClass="w-[280px]"
+        minWidth={280}
         role="dialog"
-        ariaLabel={ariaLabel ?? 'Select date'}
-        className="p-2.5"
+        ariaLabel={ariaLabel ?? 'Choose a date'}
+        className="p-3"
       >
-        <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#222938]">
-          <button
-            type="button"
-            onClick={() => shiftMonth(-1)}
-            aria-label="Previous month"
-            className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[#9299A8] hover:bg-[#1E2638] hover:text-[#E8EAF0] cursor-pointer"
-          >
-            ‹
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <button type="button" onClick={() => shiftMonth(-1)} aria-label="Previous month" className={arrow}>
+            <ChevronLeftIcon className="h-4 w-4" />
           </button>
-          <span className="text-xs font-semibold text-[#E8EAF0]">
+          <span aria-live="polite" className="text-sm font-semibold">
             {MONTHS[viewMonth]} {viewYear}
           </span>
-          <button
-            type="button"
-            onClick={() => shiftMonth(1)}
-            aria-label="Next month"
-            className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[#9299A8] hover:bg-[#1E2638] hover:text-[#E8EAF0] cursor-pointer"
-          >
-            ›
+          <button type="button" onClick={() => shiftMonth(1)} aria-label="Next month" className={arrow}>
+            <ChevronRightIcon className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="grid grid-cols-7 gap-0.5 text-center mb-1">
+        <div className="grid grid-cols-7 text-center">
           {WEEKDAYS.map((wd) => (
-            <span key={wd} className="font-mono text-[10px] text-[#6E778B] py-1">
+            <span key={wd} className="py-1 text-2xs text-faint">
               {wd}
             </span>
           ))}
-        </div>
-
-        <div className="grid grid-cols-7 gap-0.5">
           {days.map((cell, idx) =>
             cell.day === null ? (
-              <span key={`empty-${idx}`} className="h-7" />
+              <span key={`empty-${idx}`} className="h-9" />
             ) : (
               <button
                 key={cell.ymd}
                 type="button"
+                aria-label={`${cell.day} ${MONTHS[viewMonth]} ${viewYear}`}
+                aria-pressed={cell.ymd === value.trim()}
                 onClick={() => {
                   onChange(cell.ymd!);
                   setOpen(false);
                 }}
                 className={cn(
-                  'h-7 rounded-[5px] font-mono text-[11.5px] transition-colors cursor-pointer',
+                  'h-9 rounded-md text-xs tabular-nums transition-colors',
                   cell.ymd === value.trim()
-                    ? 'bg-[#243B64] text-[#F1F4FA] font-semibold ring-1 ring-[#658DDB]'
-                    : cell.ymd === todayYmd
-                      ? 'border border-[#38445E] text-[#9EC0F8] hover:bg-[#1C2538]'
-                      : 'text-[#C2C9D6] hover:bg-[#1C2434] hover:text-[#F1F4FA]',
+                    ? 'bg-accent font-semibold text-on-accent'
+                    : 'hover:bg-accent-wash',
+                  cell.ymd === todayYmd && cell.ymd !== value.trim() && 'border border-edge font-semibold',
                 )}
               >
                 {cell.day}
@@ -200,14 +179,14 @@ export function DatePicker({
           )}
         </div>
 
-        <div className="mt-2 pt-2 border-t border-[#222938] flex items-center justify-between text-[11px]">
+        <div className="mt-2 flex items-center justify-between border-t border-line pt-2 text-xs">
           <button
             type="button"
             onClick={() => {
               onChange(todayYmd);
               setOpen(false);
             }}
-            className="text-[#88AEF0] hover:underline cursor-pointer"
+            className="h-8 rounded-md px-2 font-medium text-accent hover:bg-raised"
           >
             Today
           </button>
@@ -218,7 +197,7 @@ export function DatePicker({
                 onChange('');
                 setOpen(false);
               }}
-              className="text-[#9299A8] hover:text-[#F2939F] cursor-pointer"
+              className="h-8 rounded-md px-2 text-soft hover:bg-raised hover:text-ink"
             >
               Clear
             </button>

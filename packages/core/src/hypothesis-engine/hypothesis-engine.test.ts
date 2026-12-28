@@ -152,7 +152,7 @@ describe('@obscura/core hypothesis-engine', () => {
       },
     });
     expect(rev1.version).toBe(1);
-    expect(rev1.summary).toBe('Initial hypothesis recorded');
+    expect(rev1.summary).toBe('First version');
 
     const rev2 = buildHypothesisRevisionEntry({
       previousRevisions: [rev1],

@@ -25,34 +25,34 @@ import {
 
 const TAG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9 _:-]{0,39}$/;
 
-export const uuidSchema = z.string().uuid('Must be a valid UUID.');
+export const uuidSchema = z.guid('This link is not valid.');
 
 export const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
   displayName: z
     .string()
     .trim()
-    .min(2, 'Display name must be at least 2 characters.')
-    .max(80, 'Display name must be 80 characters or fewer.'),
+    .min(2, 'Your name must be at least 2 characters.')
+    .max(80, 'Your name must be 80 characters or fewer.'),
   password: z
     .string()
-    .min(10, 'Password must be at least 10 characters.')
-    .max(128, 'Password must be 128 characters or fewer.'),
+    .min(10, 'The password must be at least 10 characters.')
+    .max(128, 'The password must be 128 characters or fewer.'),
 });
 export type RegisterInput = z.infer<typeof registerSchema>;
 
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.'),
-  password: z.string().min(1, 'Password is required.').max(128),
+  password: z.string().min(1, 'Enter your password.').max(128),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'Current password is required.').max(128),
+  currentPassword: z.string().min(1, 'Enter your current password.').max(128),
   newPassword: z
     .string()
-    .min(10, 'New password must be at least 10 characters.')
-    .max(128, 'New password must be 128 characters or fewer.'),
+    .min(10, 'The new password must be at least 10 characters.')
+    .max(128, 'The new password must be 128 characters or fewer.'),
 });
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 
@@ -61,14 +61,14 @@ export const tagInputSchema = z
   .trim()
   .min(1)
   .max(40)
-  .regex(TAG_REGEX, 'Tags must start with a letter/number and contain only letters, numbers, spaces, _, -, or :.');
+  .regex(TAG_REGEX, 'A tag starts with a letter or number, and can contain letters, numbers, spaces, _, - and :.');
 
 export const createInvestigationSchema = z.object({
   title: z
     .string()
     .trim()
-    .min(3, 'Investigation title must be at least 3 characters.')
-    .max(160, 'Investigation title must be 160 characters or fewer.'),
+    .min(3, 'The title must be at least 3 characters.')
+    .max(160, 'The title must be 160 characters or fewer.'),
   description: z.string().trim().max(5000).default(''),
   objectives: z.string().trim().max(5000).default(''),
   category: z.enum(INVESTIGATION_CATEGORIES).default('general'),
@@ -91,7 +91,7 @@ export const updateInvestigationSchema = z
     tags: z.array(tagInputSchema).max(20).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update an investigation.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateInvestigationInput = z.infer<typeof updateInvestigationSchema>;
 
@@ -102,7 +102,7 @@ export const duplicateInvestigationSchema = z.object({
 export type DuplicateInvestigationInput = z.infer<typeof duplicateInvestigationSchema>;
 
 export const deleteInvestigationSchema = z.object({
-  confirmTitle: z.string().trim().min(1, 'Type the investigation title to confirm deletion.'),
+  confirmTitle: z.string().trim().min(1, 'Type the title of the case to delete it.'),
 });
 export type DeleteInvestigationInput = z.infer<typeof deleteInvestigationSchema>;
 
@@ -120,8 +120,8 @@ export const listInvestigationsQuerySchema = z.object({
 export type ListInvestigationsQuery = z.infer<typeof listInvestigationsQuerySchema>;
 
 export const createNoteSchema = z.object({
-  title: z.string().trim().min(1, 'Note title is required.').max(160),
-  content: z.string().trim().min(1, 'Note content is required.').max(20000),
+  title: z.string().trim().min(1, 'Give the note a title.').max(160),
+  content: z.string().trim().min(1, 'Write something in the note.').max(20000),
   epistemicLabel: z.enum(EPISTEMIC_LABELS).default('observation'),
 });
 export type CreateNoteInput = z.infer<typeof createNoteSchema>;
@@ -133,7 +133,7 @@ export const updateNoteSchema = z
     epistemicLabel: z.enum(EPISTEMIC_LABELS).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update a note.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateNoteInput = z.infer<typeof updateNoteSchema>;
 
@@ -147,7 +147,7 @@ export const listAuditQuerySchema = z.object({
 export type ListAuditQuery = z.infer<typeof listAuditQuerySchema>;
 
 export const globalSearchQuerySchema = z.object({
-  q: z.string().trim().min(1, 'Enter a search query.').max(200),
+  q: z.string().trim().min(1, 'Enter something to search for.').max(200),
   investigationId: uuidSchema.optional(),
   recordType: z.enum([...SEARCH_RECORD_TYPES, 'all']).default('all'),
   entityType: z.enum([...ENTITY_TYPES, 'all']).default('all'),
@@ -189,8 +189,8 @@ export const createManualEvidenceSchema = z.object({
   title: z
     .string()
     .trim()
-    .min(2, 'Evidence title must be at least 2 characters.')
-    .max(200, 'Evidence title must be 200 characters or fewer.'),
+    .min(2, 'The title must be at least 2 characters.')
+    .max(200, 'The title must be 200 characters or fewer.'),
   description: z.string().trim().max(5000).default(''),
   source: z.string().trim().max(500).default(''),
   contentText: z.string().max(200000).optional(),
@@ -223,7 +223,7 @@ export const updateEvidenceSchema = z
     provenance: provenanceSchema.optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update evidence metadata.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateEvidenceInput = z.infer<typeof updateEvidenceSchema>;
 
@@ -246,7 +246,7 @@ export const linkEvidenceEntitySchema = z.union([
   }),
   z.object({
     createEntity: z.object({
-      name: z.string().trim().min(1, 'Entity name is required.').max(160),
+      name: z.string().trim().min(1, 'Enter a name.').max(160),
       entityType: z.enum(ENTITY_TYPES).default('person'),
       description: z.string().trim().max(2000).default(''),
     }),
@@ -260,7 +260,7 @@ export const linkEvidenceEventSchema = z.union([
   }),
   z.object({
     createEvent: z.object({
-      title: z.string().trim().min(2, 'Event title must be at least 2 characters.').max(180),
+      title: z.string().trim().min(2, 'The title must be at least 2 characters.').max(180),
       category: z.string().trim().min(1).max(60).default('general'),
       rawDateText: z.string().trim().max(120).optional(),
       startTimestamp: z.string().datetime({ offset: true }).optional(),
@@ -279,8 +279,8 @@ export const createEntitySchema = z.object({
   name: z
     .string()
     .trim()
-    .min(1, 'Entity name is required.')
-    .max(160, 'Entity name must be 160 characters or fewer.'),
+    .min(1, 'Enter a name.')
+    .max(160, 'The name must be 160 characters or fewer.'),
   aliases: z.array(z.string().trim().min(1).max(120)).max(25).default([]),
   description: z.string().trim().max(5000).default(''),
   attributes: z.record(z.string().trim().min(1).max(80), entityAttributeValueSchema).default({}),
@@ -296,7 +296,7 @@ export type CreateEntityInput = z.infer<typeof createEntitySchema>;
 export const updateEntitySchema = z
   .object({
     entityType: z.enum(ENTITY_TYPES).optional(),
-    name: z.string().trim().min(1, 'Entity name is required.').max(160).optional(),
+    name: z.string().trim().min(1, 'Enter a name.').max(160).optional(),
     aliases: z.array(z.string().trim().min(1).max(120)).max(25).optional(),
     description: z.string().trim().max(5000).optional(),
     attributes: z.record(z.string().trim().min(1).max(80), entityAttributeValueSchema).optional(),
@@ -308,7 +308,7 @@ export const updateEntitySchema = z
     tags: z.array(tagInputSchema).max(20).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update an entity.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateEntityInput = z.infer<typeof updateEntitySchema>;
 
@@ -339,7 +339,7 @@ export const createRelationshipSchema = z
     supportingEvidenceIds: z.array(uuidSchema).max(50).default([]),
   })
   .refine((data) => data.sourceEntityId !== data.targetEntityId, {
-    message: 'Source and target entities must be distinct.',
+    message: 'Choose two different ends for the connection.',
     path: ['targetEntityId'],
   });
 export type CreateRelationshipInput = z.infer<typeof createRelationshipSchema>;
@@ -356,7 +356,7 @@ export const updateRelationshipSchema = z
     supportingEvidenceIds: z.array(uuidSchema).max(50).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update a relationship.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateRelationshipInput = z.infer<typeof updateRelationshipSchema>;
 
@@ -386,8 +386,8 @@ export const createTimelineEventSchema = z.object({
   title: z
     .string()
     .trim()
-    .min(2, 'Event title must be at least 2 characters.')
-    .max(180, 'Event title must be 180 characters or fewer.'),
+    .min(2, 'The title must be at least 2 characters.')
+    .max(180, 'The title must be 180 characters or fewer.'),
   description: z.string().trim().max(5000).default(''),
   category: z.enum(EVENT_CATEGORIES).default('general'),
   startTimestamp: isoTimestampNullable,
@@ -406,7 +406,7 @@ export type CreateTimelineEventInput = z.infer<typeof createTimelineEventSchema>
 
 export const updateTimelineEventSchema = z
   .object({
-    title: z.string().trim().min(2, 'Event title must be at least 2 characters.').max(180).optional(),
+    title: z.string().trim().min(2, 'The title must be at least 2 characters.').max(180).optional(),
     description: z.string().trim().max(5000).optional(),
     category: z.enum(EVENT_CATEGORIES).optional(),
     startTimestamp: isoTimestampNullable,
@@ -422,7 +422,7 @@ export const updateTimelineEventSchema = z
     notes: z.string().trim().max(5000).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update an event.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateTimelineEventInput = z.infer<typeof updateTimelineEventSchema>;
 
@@ -476,12 +476,12 @@ export const createCustomRuleSchema = z.object({
   name: z
     .string()
     .trim()
-    .min(3, 'Rule name must be at least 3 characters.')
-    .max(140, 'Rule name must be 140 characters or fewer.'),
+    .min(3, 'The name must be at least 3 characters.')
+    .max(140, 'The name must be 140 characters or fewer.'),
   description: z
     .string()
     .trim()
-    .min(5, 'Provide a concise explanation of what this rule detects.')
+    .min(5, 'Say what this rule looks for, in at least 5 characters.')
     .max(2000),
   ruleKind: z.enum(CUSTOM_RULE_KINDS),
   severity: z.enum(INCONSISTENCY_SEVERITIES).default('medium'),
@@ -501,7 +501,7 @@ export const updateCustomRuleSchema = z
     falsePositiveGuidance: z.string().trim().max(2000).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided to update a rule.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateCustomRuleInput = z.infer<typeof updateCustomRuleSchema>;
 
@@ -511,8 +511,8 @@ export const createHypothesisSchema = z.object({
   title: z
     .string()
     .trim()
-    .min(3, 'Hypothesis title must be at least 3 characters.')
-    .max(200, 'Hypothesis title must be 200 characters or fewer.'),
+    .min(3, 'The title must be at least 3 characters.')
+    .max(200, 'The title must be 200 characters or fewer.'),
   description: z.string().trim().max(10000).default(''),
   status: z.enum(HYPOTHESIS_STATUSES).default('proposed'),
   epistemicCategory: z.enum(EPISTEMIC_LABELS).default('hypothesis'),
@@ -526,7 +526,7 @@ export type CreateHypothesisInput = z.infer<typeof createHypothesisSchema>;
 
 export const updateHypothesisSchema = z
   .object({
-    title: z.string().trim().min(3, 'Hypothesis title must be at least 3 characters.').max(200).optional(),
+    title: z.string().trim().min(3, 'The title must be at least 3 characters.').max(200).optional(),
     description: z.string().trim().max(10000).optional(),
     status: z.enum(HYPOTHESIS_STATUSES).optional(),
     epistemicCategory: z.enum(EPISTEMIC_LABELS).optional(),
@@ -538,7 +538,7 @@ export const updateHypothesisSchema = z
     revisionSummary: z.string().trim().max(240).optional(),
   })
   .refine((data) => Object.keys(data).filter((k) => k !== 'revisionSummary').length > 0, {
-    message: 'At least one field must be provided to update a hypothesis.',
+    message: 'Nothing to change was sent.',
   });
 export type UpdateHypothesisInput = z.infer<typeof updateHypothesisSchema>;
 
@@ -616,7 +616,7 @@ export const restoreBackupSchema = z.object({
           mimeType: z.string().max(160).nullable().default(null),
           sha256Hash: z.string().max(64).nullable().default(null),
           notes: z.string().max(10000).default(''),
-          provenance: z.record(z.unknown()).default({}),
+          provenance: z.record(z.string(), z.unknown()).default({}),
           processingStatus: z.enum(EVIDENCE_PROCESSING_STATUSES).default('completed'),
           tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
           extractedContents: z
@@ -625,7 +625,7 @@ export const restoreBackupSchema = z.object({
                 processorName: z.string().min(1).max(100),
                 contentType: z.string().min(1).max(100),
                 extractedText: z.string().max(200000).nullable().default(null),
-                metadata: z.record(z.unknown()).default({}),
+                metadata: z.record(z.string(), z.unknown()).default({}),
                 status: z.string().default('completed'),
               }),
             )
@@ -643,7 +643,7 @@ export const restoreBackupSchema = z.object({
           name: z.string().trim().min(1).max(160),
           aliases: z.array(z.string().max(120)).max(25).default([]),
           description: z.string().max(5000).default(''),
-          attributes: z.record(z.unknown()).default({}),
+          attributes: z.record(z.string(), z.unknown()).default({}),
           confidence: z.enum(CONFIDENCE_LEVELS).default('unassessed'),
           sourceReliability: z.enum(SOURCE_RELIABILITY_LEVELS).default('unassessed'),
           pinned: z.boolean().default(false),
@@ -665,7 +665,7 @@ export const restoreBackupSchema = z.object({
           directionality: z.enum(RELATIONSHIP_DIRECTIONALITIES).default('directed'),
           confidence: z.enum(CONFIDENCE_LEVELS).default('unassessed'),
           assessmentStatus: z.enum(ASSESSMENT_STATUSES).default('unverified'),
-          provenance: z.record(z.unknown()).default({}),
+          provenance: z.record(z.string(), z.unknown()).default({}),
           notes: z.string().max(5000).default(''),
           supportingEvidenceLegacyIds: z.array(z.string()).max(100).default([]),
         }),
@@ -734,9 +734,22 @@ export const restoreBackupSchema = z.object({
       )
       .max(500)
       .default([]),
+    // Backups made before this was added have no reviews.
+    reviews: z
+      .array(
+        z.object({
+          rule: z.string().min(1).max(200),
+          records: z
+            .array(z.object({ recordType: z.string().max(40), label: z.string().max(1000) }))
+            .max(100),
+          status: z.enum(INCONSISTENCY_STATUSES),
+          reviewNotes: z.string().max(10000).default(''),
+          evidenceLegacyIds: z.array(z.string()).max(1000).default([]),
+          reviewedAt: z.string().datetime().nullable().default(null),
+        }),
+      )
+      .max(5000)
+      .default([]),
   }),
 });
 export type RestoreBackupInput = z.infer<typeof restoreBackupSchema>;
-
-
-
