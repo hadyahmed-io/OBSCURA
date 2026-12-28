@@ -4,6 +4,18 @@ Obscura is a workspace for investigating something: a missing shipment, a money 
 
 It runs on your own computer. Nothing is sent anywhere.
 
+## Screenshots
+
+Taken with the made-up example case.
+
+| Home | Connections |
+| :---: | :---: |
+| ![Home](docs/screenshots/home.png) | ![Connections](docs/screenshots/connections.png) |
+
+| Timeline | Conflicts |
+| :---: | :---: |
+| ![Timeline](docs/screenshots/timeline.png) | ![Conflicts](docs/screenshots/conflicts.png) |
+
 ## What you can do with it
 
 - **Evidence.** Add files or written records. Originals are kept exactly as they were added, and a checksum shows whether a file is still the same. The text in TXT, EML, CSV, JSON and PDF files can be searched.
